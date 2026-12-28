@@ -169,12 +169,12 @@ jobs:
           # Only Apelin itself is published from here. The development
           # extensions and the agent tools are the original packages from the
           # upstream Apelin release, which Apelin recommends and depends on.
-          packages=(build/Packages/wiki.qaq.apelin_*.deb)
+          packages=(build/Packages/wiki.qaq.apelin-*.deb)
           if (( ${#packages[@]} == 0 )); then
             echo "::error::the build produced no Apelin .deb"
             exit 1
           fi
-          (cd build/Packages && shasum -a 256 ./wiki.qaq.apelin_*.deb > SHA256SUMS)
+          (cd build/Packages && shasum -a 256 ./wiki.qaq.apelin-*.deb > SHA256SUMS)
 
           notes="$RUNNER_TEMP/apelin-release.md"
           if [[ -f "Documents/Releases/$version.md" ]]; then
@@ -238,7 +238,7 @@ jobs:
           fi
 
           shopt -s nullglob
-          assets=(build/Packages/wiki.qaq.apelin_*.deb build/Packages/SHA256SUMS)
+          assets=(build/Packages/wiki.qaq.apelin-*.deb build/Packages/SHA256SUMS)
           if (( ${#assets[@]} < 2 )); then
             echo "::error::the package or SHA256SUMS is missing"
             exit 1
@@ -269,7 +269,7 @@ jobs:
         with:
           name: apelin-${{ github.event.inputs.bootstrap || 'all' }}-${{ github.sha }}
           path: |
-            build/Packages/wiki.qaq.apelin_*.deb
+            build/Packages/wiki.qaq.apelin-*.deb
             build/Packages/SHA256SUMS
           if-no-files-found: ignore
           retention-days: 30

@@ -54,17 +54,18 @@ login_profile="$packaging_root/profile.d/wiki.qaq.apelin.sh"
 [[ -f "$login_profile" ]] || { echo "error: missing packaging input: $login_profile" >&2; exit 66; }
 /bin/sh -n "$login_profile" || { echo "error: $login_profile is not valid sh" >&2; exit 65; }
 
-# The one app extension: the widgets (Widgets/Extension), sandboxed, signed
-# with Packaging/ApelinWidgets.entitlements, sharing one App Group with the
+# Both sandboxed extensions have separate signatures and share one group with the
 # app and nothing else.
 widget_appex=ApelinWidgets.appex
 widget_bundle_identifier=wiki.qaq.apelin.widgets
 widget_entitlements="$packaging_root/ApelinWidgets.entitlements"
+share_appex=ApelinShare.appex
+share_entitlements="$packaging_root/ApelinShare.entitlements"
 app_group=group.wiki.qaq.apelin
 
 [[ -d "$app_bundle" && -f "$app_bundle/Info.plist" ]] || { echo "error: $app_bundle is not a complete app bundle; expected a directory containing Info.plist" >&2; exit 66; }
 [[ -x "$daemon_binary" ]] || { echo "error: daemon binary is missing" >&2; exit 66; }
-for input in "$control_template" "$app_entitlements" "$daemon_entitlements" "$launch_plist" "$widget_entitlements"; do
+for input in "$control_template" "$app_entitlements" "$daemon_entitlements" "$launch_plist" "$widget_entitlements" "$share_entitlements"; do
     [[ -f "$input" ]] || { echo "error: missing packaging input: $input" >&2; exit 66; }
 done
 for resource in "${worker_resources[@]}"; do
@@ -116,22 +117,25 @@ esac
 # Native binaries keep physical paths; libroot's vroot would rewrite one side
 # of the XPC boundary and not the other.
 app_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_bundle/Info.plist")"
-# Exactly the widget extension in PlugIns: another one is a second process
-# under the app's bundle id with none of its review, so the packager is
-# changed for it on purpose, not by accident.
-shopt -s nullglob
+# Only the two extensions signed and verified below may ship.
+shopt -s nullglob dotglob
 built_appexes=("$app_bundle/PlugIns"/*)
-shopt -u nullglob
-[[ "${#built_appexes[@]}" -eq 1 && "$(basename "${built_appexes[0]}")" == "$widget_appex" ]] || {
-    echo "error: $app_bundle/PlugIns must hold $widget_appex and nothing else; sign and verify a new extension in this packager first" >&2
+shopt -u nullglob dotglob
+[[ "${#built_appexes[@]}" -eq 2 ]] || {
+    echo "error: expected only $widget_appex and $share_appex in PlugIns" >&2
     exit 65
 }
-widget_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_bundle/PlugIns/$widget_appex/Info.plist")"
-[[ -x "$app_bundle/PlugIns/$widget_appex/$widget_executable" ]] || {
-    echo "error: $widget_appex has no executable" >&2
-    exit 65
-}
-native_binaries=("$daemon_binary" "$app_bundle/$app_executable" "$app_bundle/PlugIns/$widget_appex/$widget_executable")
+native_binaries=("$daemon_binary" "$app_bundle/$app_executable")
+for appex in "$widget_appex" "$share_appex"; do
+    bundle="$app_bundle/PlugIns/$appex"
+    binary="${appex%.appex}"
+    [[ -d "$bundle" && ! -L "$bundle" && -f "$bundle/$binary" && ! -L "$bundle/$binary" && -x "$bundle/$binary" \
+        && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")" == "$binary" ]] || {
+        echo "error: invalid executable for $appex" >&2
+        exit 65
+    }
+    native_binaries+=("$bundle/$binary")
+done
 for worker in "${workers[@]}"; do
     native_binaries+=("$workers_dir/$worker")
 done
@@ -156,6 +160,15 @@ app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$
     exit 65
 }
 # An embedded extension carries its app's versions, under its app's id.
+share_plist="$app_bundle/PlugIns/$share_appex/Info.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$share_plist")" == wiki.qaq.apelin.share \
+    && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$share_plist")" == "$app_version" \
+    && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$share_plist")" == "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_bundle/Info.plist")" \
+    && "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$share_plist")" == com.apple.share-services \
+    && "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$share_plist")" == ApelinShare.ShareViewController ]] || {
+    echo "error: invalid share extension identity, version or entry point" >&2
+    exit 65
+}
 widget_plist="$app_bundle/PlugIns/$widget_appex/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$widget_plist")" == "$widget_bundle_identifier" \
     && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$widget_plist")" == "$app_version" \
@@ -312,6 +325,13 @@ done
 # The widget extension is its own Mach-O with its own signature: Xcode's is as
 # useless as the app's, and the system refuses to load an appex whose
 # signature does not verify.
+widget_executable=${widget_appex%.appex}
+share_executable=${share_appex%.appex}
+installed_share="$installed_app/PlugIns/$share_appex"
+rm -rf -- "${installed_share:?}/_CodeSignature"
+rm -f -- "${installed_share:?}/embedded.mobileprovision"
+strip_and_check_private_paths "$installed_share/$share_executable"
+ldid -S"$share_entitlements" -Cadhoc "$installed_share/$share_executable"
 installed_widget="$installed_app/PlugIns/$widget_appex"
 rm -rf -- "${installed_widget:?}/_CodeSignature"
 rm -f "$installed_widget/embedded.mobileprovision"
@@ -406,6 +426,9 @@ require_app_group "$app_signed_entitlements" "the app"
 # nothing that widens it. apelind authenticates peers by their binary, so an
 # extension with the client key or the service's Mach name would be an
 # entrance nobody designed — what was signed is checked, not what was asked.
+share_signed_entitlements="$scratch/share-entitlements.plist"
+ldid -e "$installed_share/$share_executable" >"${share_signed_entitlements:?}"
+require_app_group "$share_signed_entitlements" "$share_appex"
 widget_signed_entitlements="$scratch/widget-entitlements.plist"
 ldid -e "$installed_widget/$widget_executable" >"$widget_signed_entitlements"
 require_app_group "$widget_signed_entitlements" "$widget_appex"
@@ -421,6 +444,7 @@ for key in wiki.qaq.apelin.client \
     com.apple.security.exception.mach-lookup.global-name \
     com.apple.security.iokit-user-client-class; do
     require_absent "$widget_signed_entitlements" "$key" "$widget_appex"
+    require_absent "$share_signed_entitlements" "$key" "$share_appex"
 done
 
 # The daemon: platform, unsandboxed, the two storage classes, irisind's
@@ -506,6 +530,7 @@ contents="$(dpkg-deb --contents "$temporary_deb")"
 grep -F ".$install_prefix/Applications/Apelin.app/$app_executable" <<<"$contents" >/dev/null
 grep -F ".$install_prefix/Applications/Apelin.app/Licenses.json" <<<"$contents" >/dev/null
 grep -F ".$install_prefix/Applications/Apelin.app/PlugIns/$widget_appex/$widget_executable" <<<"$contents" >/dev/null
+grep -F ".$install_prefix/Applications/Apelin.app/PlugIns/$share_appex/$share_executable" <<<"$contents" >/dev/null
 for resource in "${app_resources[@]}"; do
     grep -F ".$install_prefix/Applications/Apelin.app/$resource/Info.plist" <<<"$contents" >/dev/null
 done

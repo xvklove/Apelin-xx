@@ -176,11 +176,13 @@ public struct ChannelHostBackend: AgentHostBackend {
             case "artifact":
                 if let artifact = try? event.payload?.decode(ApelinProtocol.BuildArtifact.self) {
                     let file = artifact.path.map { ($0 as NSString).lastPathComponent }
-                    let bootstrap = artifact.bootstrap.map { "_\($0)" } ?? ""
+                    let name = artifact.bootstrap.flatMap {
+                        PackageFileName.distribution(package: artifact.packageID, version: artifact.version, flavor: $0)
+                    }
                     artifacts.append(ApelinAgent.BuildArtifact(
                         id: artifact.artifactID,
                         kind: .package,
-                        name: file ?? "\(artifact.packageID)_\(artifact.version)\(bootstrap).deb",
+                        name: file ?? name ?? "\(artifact.packageID)_\(artifact.version).deb",
                         digest: artifact.digest,
                     ))
                     // The artifact names the APELIN_BUILD_ID apelin_package_confirm_loaded matches.

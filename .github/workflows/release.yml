@@ -90,9 +90,9 @@ jobs:
             fi
             echo "${matches[0]}"
           }
-          files=("wiki.qaq.apelin_${version}_iphoneos-arm64e.deb"
-                 "wiki.qaq.apelin_${version}_iphoneos-arm64.deb"
-                 "wiki.qaq.apelin_${version}_iphoneos-arm.deb")
+          files=("wiki.qaq.apelin-${version}-roothide-arm64e.deb"
+                 "wiki.qaq.apelin-${version}-rootless-arm64.deb"
+                 "wiki.qaq.apelin-${version}-rootful-arm.deb")
           for id in wiki.qaq.apelin.dev.app wiki.qaq.apelin.dev.tweak \
                     wiki.qaq.apelin.dev.cli wiki.qaq.apelin.dev.preferences; do
             for architecture in iphoneos-arm64e iphoneos-arm64; do

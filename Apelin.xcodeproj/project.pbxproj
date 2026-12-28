@@ -52,6 +52,7 @@
 		A30000000000000000000161 /* Dog in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000160 /* Dog */; };
 		A40000000000000000000101 /* ScrubberKit in Frameworks */ = {isa = PBXBuildFile; productRef = A40000000000000000000102 /* ScrubberKit */; };
 		A50000000000000000000101 /* ApelinWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A50000000000000000000102 /* ApelinWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A60000000000000000000101 /* ApelinShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A60000000000000000000102 /* ApelinShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -104,6 +105,13 @@
 			remoteGlobalIDString = A50000000000000000000110;
 			remoteInfo = ApelinWidgets;
 		};
+		A60000000000000000000103 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A60000000000000000000110;
+			remoteInfo = ApelinShare;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -114,6 +122,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A50000000000000000000101 /* ApelinWidgets.appex in Embed Foundation Extensions */,
+				A60000000000000000000101 /* ApelinShare.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -129,6 +138,7 @@
 		AA0000000000000000000141 /* apelin-diagnostics */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "apelin-diagnostics"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA000000000000000000014F /* apelin-log-reader */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "apelin-log-reader"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A50000000000000000000102 /* ApelinWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ApelinWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A60000000000000000000102 /* ApelinShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ApelinShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -170,6 +180,13 @@
 				Resources/Info.plist,
 			);
 			target = A50000000000000000000110 /* ApelinWidgets */;
+		};
+		A60000000000000000000105 /* ShareExtension exclusions */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Resources/Info.plist,
+			);
+			target = A60000000000000000000110 /* ApelinShare */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -240,6 +257,14 @@
 		A50000000000000000000107 /* Widgets/Shared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Widgets/Shared;
+			sourceTree = "<group>";
+		};
+		A60000000000000000000106 /* ShareExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A60000000000000000000105 /* ShareExtension exclusions */,
+			);
+			path = ShareExtension;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -329,6 +354,11 @@
 			files = (
 			);
 		};
+		A60000000000000000000113 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -346,6 +376,7 @@
 				AA0000000000000000000150 /* Workers/LogReader */,
 				A50000000000000000000106 /* Widgets/Extension */,
 				A50000000000000000000107 /* Widgets/Shared */,
+				A60000000000000000000106 /* ShareExtension */,
 				AA0000000000000000000015 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -361,6 +392,7 @@
 				AA0000000000000000000141 /* apelin-diagnostics */,
 				AA000000000000000000014F /* apelin-log-reader */,
 				A50000000000000000000102 /* ApelinWidgets.appex */,
+				A60000000000000000000102 /* ApelinShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -388,6 +420,7 @@
 				AA0000000000000000000149 /* PBXTargetDependency */,
 				AA0000000000000000000157 /* PBXTargetDependency */,
 				A50000000000000000000108 /* PBXTargetDependency */,
+				A60000000000000000000108 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000012 /* Apelin */,
@@ -593,6 +626,28 @@
 			productReference = A50000000000000000000102 /* ApelinWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A60000000000000000000110 /* ApelinShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000000000000000000111 /* Build configuration list for PBXNativeTarget "ApelinShare" */;
+			buildPhases = (
+				A60000000000000000000112 /* Sources */,
+				A60000000000000000000113 /* Frameworks */,
+				A60000000000000000000114 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A60000000000000000000106 /* ShareExtension */,
+			);
+			name = ApelinShare;
+			packageProductDependencies = (
+			);
+			productName = ApelinShare;
+			productReference = A60000000000000000000102 /* ApelinShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -656,6 +711,7 @@
 				AA0000000000000000000140 /* WorkerDiagnostics */,
 				AA000000000000000000014E /* WorkerLogReader */,
 				A50000000000000000000110 /* ApelinWidgets */,
+				A60000000000000000000110 /* ApelinShare */,
 			);
 		};
 /* End PBXProject section */
@@ -667,6 +723,11 @@
 			);
 		};
 		A50000000000000000000114 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		A60000000000000000000114 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
 			);
@@ -737,6 +798,11 @@
 			files = (
 			);
 		};
+		A60000000000000000000112 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -774,6 +840,11 @@
 			isa = PBXTargetDependency;
 			target = A50000000000000000000110 /* ApelinWidgets */;
 			targetProxy = A50000000000000000000103 /* PBXContainerItemProxy */;
+		};
+		A60000000000000000000108 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A60000000000000000000110 /* ApelinShare */;
+			targetProxy = A60000000000000000000103 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1092,6 +1163,40 @@
 			};
 			name = Release;
 		};
+		A60000000000000000000115 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Packaging/ApelinShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				PRODUCT_BUNDLE_IDENTIFIER = wiki.qaq.apelin.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A60000000000000000000116 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Packaging/ApelinShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				PRODUCT_BUNDLE_IDENTIFIER = wiki.qaq.apelin.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1164,6 +1269,14 @@
 			buildConfigurations = (
 				A50000000000000000000115 /* Debug */,
 				A50000000000000000000116 /* Release */,
+			);
+			defaultConfigurationName = Release;
+		};
+		A60000000000000000000111 /* Build configuration list for PBXNativeTarget "ApelinShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000115 /* Debug */,
+				A60000000000000000000116 /* Release */,
 			);
 			defaultConfigurationName = Release;
 		};
