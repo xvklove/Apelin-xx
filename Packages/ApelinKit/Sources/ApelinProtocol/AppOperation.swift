@@ -24,10 +24,29 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case environmentAttach
     case environmentCancel
 
+    /// On-device Android toolchain (OpenJDK 17, SDK, Gradle, NDK/CMake),
+    /// managed release keystores, and wireless ADB device operations.
+    case androidStatus
+    case androidCatalog
+    case androidInstall
+    case androidRemove
+    case androidSelfTest
+    case androidDevices
+    case androidPair
+    case androidConnect
+    case androidInstallAPK
+    case androidLogcat
+    case androidKeystoreList
+    case androidKeystoreCreate
+    case androidSetDefaults
+
     case extensionList
     case projectCreate
     case projectCheck
     case projectRename
+    /// The Distribute page's obfuscation quick switch: writes or removes the
+    /// preset members of `configurations.<configuration>.obfuscation`.
+    case projectConfigureObfuscation
     case projectDelete
 
     case buildStart
@@ -42,6 +61,10 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case applicationRemove
     case respring
     case approvalDigestState
+    /// In-app self-update of `wiki.qaq.apelin`, app caller only.
+    case selfUpdate
+    case selfUpdateStatus
+    case relaunchApp
 
     case fileRead
     case protectedEditOpen
@@ -81,6 +104,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case agentRunCode
     case agentCredentialImport
     case agentAccountList
+    case agentProviderQuota
     case agentSkillList
     /// Rewrites a composer draft: one turn of the chosen model, with no
     /// session and no tools, asked to improve the text and answer with it.
@@ -134,6 +158,8 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case gitBranchRename
     case gitMerge
     case gitMergeAbort
+    /// Settles the conflicts of a merge by keeping this branch's side.
+    case gitMergeKeepOurs
     case gitTagCreate
     case gitTagDelete
     case gitLog
@@ -176,6 +202,11 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case transferInspect
     case transferImport
 
+    /// Full-stack JS plugin host process supervision (`Apelin --plugin-host`).
+    case pluginHostEnsure
+    case pluginHostRestart
+    case pluginHostStatus
+
     /// Which `Operations/<Domain>.swift` and `Dispatch/<Domain>Handler.swift`
     /// own the operation.
     public var domain: OperationDomain {
@@ -187,13 +218,13 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectDelete: .project
         case .buildStart, .buildAttach, .buildCancel: .build
         case .installPackage, .removePackage, .installationList, .applicationList, .applicationRemove,
-             .respring, .approvalDigestState: .install
+             .respring, .approvalDigestState, .selfUpdate, .selfUpdateStatus, .relaunchApp: .install
         case .fileRead, .protectedEditOpen, .protectedEditCommit: .files
         case .ptyOpen, .ptyAttach, .ptyResize, .ptyClose: .terminal
         case .logStream, .crashList, .crashOpen, .crashSymbolicate: .logs
         case .confirmLoaded, .confirmLoadedAttach, .captureScreen, .readUITree, .uiAction: .diagnostics
         case .agentDelegation, .agentOpen, .agentPrompt, .agentGenerateImage, .agentSteer, .agentAbort, .agentCompact, .agentConfigure, .agentQueue, .agentApprove, .agentAttach, .agentList,
-             .agentClose, .agentRunCode, .agentCredentialImport, .agentAccountList, .agentSkillList,
+             .agentClose, .agentRunCode, .agentCredentialImport, .agentAccountList, .agentProviderQuota, .agentSkillList,
              .agentRewritePrompt, .agentModelTest,
              .agentAPIConfiguration, .agentModelList,
              .agentModelActivate, .agentSignIn, .agentSignInRespond, .agentSignInCancel, .agentSignOut,
@@ -205,7 +236,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
              .gitPush, .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitRepositoryCreate,
              .gitIssueCreate, .gitSquash, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove, .gitResetPreview,
              .gitResetToRemote, .gitBranches, .gitBranchCreate, .gitBranchCheckout, .gitBranchDelete,
-             .gitBranchRename, .gitMerge, .gitMergeAbort, .gitTagCreate, .gitTagDelete, .gitLog,
+             .gitBranchRename, .gitMerge, .gitMergeAbort, .gitMergeKeepOurs, .gitTagCreate, .gitTagDelete, .gitLog,
              .gitCommitDetail, .gitCommitFileDiff, .gitFileVersions, .gitRestore, .gitDeletePaths,
              .gitIgnoreAppend, .gitReset, .gitStashList, .gitStashSave, .gitStashApply, .gitStashDrop,
              .gitStashClear, .gitCheckpointSave, .gitCheckpointRestore:
@@ -217,6 +248,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
             .distribution
         case .channelStatus, .channelSignIn, .channelVerifyCode, .channelConfigure, .channelSignOut:
             .channel
+        case .pluginHostEnsure, .pluginHostRestart, .pluginHostStatus: .plugins
         }
     }
 
@@ -235,10 +267,24 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .sdkRemove: SDKRemoveRequest.self
         case .environmentAttach: EnvironmentAttachRequest.self
         case .environmentCancel: EnvironmentCancelRequest.self
+        case .androidStatus: AndroidStatusRequest.self
+        case .androidCatalog: AndroidCatalogRequest.self
+        case .androidInstall: AndroidInstallRequest.self
+        case .androidRemove: AndroidRemoveRequest.self
+        case .androidSelfTest: AndroidSelfTestRequest.self
+        case .androidDevices: AndroidDevicesRequest.self
+        case .androidPair: AndroidPairRequest.self
+        case .androidConnect: AndroidConnectRequest.self
+        case .androidInstallAPK: AndroidInstallAPKRequest.self
+        case .androidLogcat: AndroidLogcatRequest.self
+        case .androidKeystoreList: AndroidKeystoreListRequest.self
+        case .androidKeystoreCreate: AndroidKeystoreCreateRequest.self
+        case .androidSetDefaults: AndroidSetDefaultsRequest.self
         case .extensionList: ExtensionListRequest.self
         case .projectCreate: ProjectCreateRequest.self
         case .projectCheck: ProjectCheckRequest.self
         case .projectRename: ProjectRenameRequest.self
+        case .projectConfigureObfuscation: ProjectConfigureObfuscationRequest.self
         case .projectDelete: ProjectDeleteRequest.self
         case .buildStart: BuildStartRequest.self
         case .buildAttach: BuildAttachRequest.self
@@ -250,6 +296,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .applicationRemove: ApplicationRemoveRequest.self
         case .respring: RespringRequest.self
         case .approvalDigestState: ApprovalDigestStateRequest.self
+        case .selfUpdate: SelfUpdateRequest.self
+        case .selfUpdateStatus: SelfUpdateStatusRequest.self
+        case .relaunchApp: RelaunchAppRequest.self
         case .fileRead: FileReadRequest.self
         case .protectedEditOpen: ProtectedEditOpenRequest.self
         case .protectedEditCommit: ProtectedEditCommitRequest.self
@@ -282,6 +331,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .agentRunCode: AgentRunCodeRequest.self
         case .agentCredentialImport: AgentCredentialImportRequest.self
         case .agentAccountList: AgentAccountListRequest.self
+        case .agentProviderQuota: AgentProviderQuotaRequest.self
         case .agentSkillList: AgentSkillListRequest.self
         case .agentRewritePrompt: AgentRewritePromptRequest.self
         case .agentModelTest: AgentModelTestRequest.self
@@ -329,6 +379,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .gitBranchRename: GitBranchRenameRequest.self
         case .gitMerge: GitMergeRequest.self
         case .gitMergeAbort: GitMergeAbortRequest.self
+        case .gitMergeKeepOurs: GitMergeKeepOursRequest.self
         case .gitTagCreate: GitTagCreateRequest.self
         case .gitTagDelete: GitTagDeleteRequest.self
         case .gitLog: GitLogRequest.self
@@ -364,6 +415,9 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .channelVerifyCode: ChannelVerifyCodeRequest.self
         case .channelConfigure: ChannelConfigureRequest.self
         case .channelSignOut: ChannelSignOutRequest.self
+        case .pluginHostEnsure: PluginHostEnsureRequest.self
+        case .pluginHostRestart: PluginHostRestartRequest.self
+        case .pluginHostStatus: PluginHostStatusRequest.self
         }
     }
 }
@@ -387,6 +441,7 @@ public enum OperationDomain: String, Codable, CaseIterable, Sendable {
     case transfer
     case distribution
     case channel
+    case plugins
 }
 
 /// A request on the wire. Each operation has exactly one request type, and

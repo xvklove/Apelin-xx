@@ -78,8 +78,12 @@ public enum AgentWorker {
                 }
                 let choice = try prompt.provider.map { provider in
                     PendingModelChoice(
-                        provider: try AgentWorker.provider(provider: provider, model: prompt.model),
-                        wireProvider: provider, model: prompt.model,
+                        provider: try AgentWorker.provider(
+                            provider: provider,
+                            model: prompt.model,
+                            accountID: prompt.accountID,
+                        ),
+                        wireProvider: provider, accountID: prompt.accountID, model: prompt.model,
                         reasoningEffort: prompt.reasoningEffort, serviceTier: prompt.serviceTier,
                         parameters: prompt.modelParameters ?? .init(), defaults: prompt.modelDefaults)
                 }
@@ -163,10 +167,11 @@ public enum AgentWorker {
             await WorkerMain.serve(AgentConfigureRequest.self, request) { configure in
                 let session = try await state.session(configure.sessionID)
                 let applied = try await session.configure(
-                    provider: AgentWorker.provider(AgentOpenRequest(
+                    provider: AgentWorker.provider(
                         provider: configure.provider,
                         model: configure.model,
-                    )),
+                        accountID: configure.accountID,
+                    ),
                     thinking: .init(rawValue: configure.reasoningEffort?.rawValue ?? "off") ?? .off,
                     serviceTier: AgentWorker.serviceTier(configure.serviceTier),
                     modelParameters: configure.modelParameters ?? .init(),
@@ -175,6 +180,7 @@ public enum AgentWorker {
                 guard applied else { return AgentConfigureResponse(applied: false) }
                 await state.modelChoice.set(
                     provider: configure.provider,
+                    accountID: configure.accountID,
                     model: configure.model,
                     reasoningEffort: configure.reasoningEffort,
                     serviceTier: configure.serviceTier,
@@ -231,6 +237,11 @@ public enum AgentWorker {
                     onlyExtraModels: list.onlyExtraModels ?? false,
                 )
             }
+        case .agentProviderQuota:
+            await WorkerMain.serve(AgentProviderQuotaRequest.self, request) { query in
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                return await accounts.quotas(query, dataRoot: ApelinDataRoot(home: home))
+            }
         case .agentSkillList:
             await WorkerMain.serve(AgentSkillListRequest.self, request) { _ in
                 let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
@@ -244,10 +255,12 @@ public enum AgentWorker {
                 // The probe can take a minute: the handle goes back at once and
                 // each stage is emitted as it starts and ends, then the report
                 // travels as the `result` of the final `state`.
+                let dataRoot = ApelinDataRoot(home: URL(fileURLWithPath: context.assignment.home, isDirectory: true))
                 Task.detached(priority: .userInitiated) {
                     let response = await AgentModelTester.run(
                         query,
                         credentials: KeychainCredentialSource(accessGroup: keychainAccessGroup),
+                        dataRoot: dataRoot,
                     ) { stage in
                         context.emit(taskID, AgentModelTestProgress.eventKind, stage.payload)
                     }
@@ -275,11 +288,17 @@ public enum AgentWorker {
             }
         case .agentAPIConfiguration:
             await WorkerMain.serve(AgentAPIConfigurationRequest.self, request) { query in
-                try await accounts.apiConfiguration(for: query.provider)
+                try await accounts.apiConfiguration(for: query.provider, accountID: query.accountID)
             }
         case .agentModelList:
             await WorkerMain.serve(AgentModelListRequest.self, request) { query in
-                try await accounts.models(for: query.provider)
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                return try await accounts.models(
+                    for: query.provider,
+                    accountID: query.accountID,
+                    limitsFor: query.limitsFor ?? [],
+                    dataRoot: ApelinDataRoot(home: home),
+                )
             }
         case .agentModelActivate:
             await WorkerMain.serve(AgentModelActivateRequest.self, request) { query in
@@ -294,7 +313,13 @@ public enum AgentWorker {
                 guard let taskID = request.taskID else {
                     throw ApelinError(.badRequest, "agentSignIn comes with its task")
                 }
-                try await accounts.start(signIn, taskID: taskID, reporter: SignInReporter(context: context))
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                try await accounts.start(
+                    signIn,
+                    taskID: taskID,
+                    dataRoot: ApelinDataRoot(home: home),
+                    reporter: SignInReporter(context: context),
+                )
                 return TaskHandle(taskID: taskID, kind: .signIn)
             }
         case .agentSignInRespond:
@@ -304,7 +329,12 @@ public enum AgentWorker {
             }
         case .agentSignOut:
             await WorkerMain.serve(AgentSignOutRequest.self, request) { signOut in
-                try await accounts.signOut(signOut.provider)
+                let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
+                try await accounts.signOut(
+                    signOut.provider,
+                    accountID: signOut.accountID,
+                    dataRoot: ApelinDataRoot(home: home),
+                )
                 return Acknowledged()
             }
         default:
@@ -337,7 +367,7 @@ public enum AgentWorker {
     /// every other provider uses its credential store id and the default
     /// model chosen by ProviderRegistration when none is named.
     static func provider(_ open: AgentOpenRequest) throws -> ProviderConfiguration {
-        try provider(provider: open.provider ?? .githubCopilot, model: open.model)
+        try provider(provider: open.provider ?? .githubCopilot, model: open.model, accountID: open.accountID)
     }
 
     /// The same, from a provider and model rather than an open request: a
@@ -345,8 +375,16 @@ public enum AgentWorker {
     static func provider(
         provider: AgentProvider,
         model requested: String?,
+        accountID: String? = nil,
     ) throws -> ProviderConfiguration {
         let model = requested.flatMap { $0.isEmpty ? nil : $0 }
+        // A second account of one provider (`anthropic#2`) is its own kwwk
+        // store id: the registration maps it back to the provider's own flow
+        // and this credential (owner, 2026-11-28).
+        let account = AccountIDs.resolved(accountID, for: provider)
+        if account != provider.storeID {
+            return .stored(storeID: account, model: model)
+        }
         switch provider {
         case .githubCopilot:
             return .githubCopilot(model: model ?? defaultCopilotModel)
@@ -402,17 +440,6 @@ actor WorkerState {
         let home = URL(fileURLWithPath: context.assignment.home, isDirectory: true)
         let dataRoot = ApelinDataRoot(home: home)
         let projectURL = dataRoot.workspace(for: identity.name, temporaryID: open.temporaryID)
-        // A brief that does not hold is refused before a session exists: no
-        // conversation runs against an assignment nothing can enforce. The
-        // host validates it too; this is the worker's own fail-closed gate.
-        if let brief = open.delegationBrief {
-            do {
-                try brief.validate()
-            } catch {
-                throw ApelinError(.badRequest, error.localizedDescription)
-            }
-        }
-
         opening = true
         let openedAt = Date()
         // one that fails leaves the place free for the host to try again
@@ -475,6 +502,7 @@ actor WorkerState {
         closeWhenFinished = open.closeWhenFinished == true
         await modelChoice.set(
             provider: open.provider,
+            accountID: open.accountID,
             model: open.model,
             reasoningEffort: open.reasoningEffort,
             serviceTier: open.serviceTier,
@@ -484,7 +512,7 @@ actor WorkerState {
         await modelChoice.setDefaults(open.modelDefaults)
         let choiceStore = modelChoice
         await session.observePendingModel { choice in
-            await choiceStore.set(provider: choice.wireProvider, model: choice.model,
+            await choiceStore.set(provider: choice.wireProvider, accountID: choice.accountID, model: choice.model,
                                   reasoningEffort: choice.reasoningEffort, serviceTier: choice.serviceTier,
                                   modelParameters: choice.parameters)
             if let defaults = choice.defaults { await choiceStore.setDefaults(defaults) }

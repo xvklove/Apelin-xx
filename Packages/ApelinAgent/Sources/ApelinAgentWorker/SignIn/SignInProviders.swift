@@ -22,38 +22,6 @@ public extension AgentProvider {
         return order + allCases.filter { !order.contains($0) }
     }()
 
-    var storeID: String {
-        switch self {
-        case .githubCopilot: CredentialProviderID.githubCopilot
-        case .anthropicOAuth: CredentialProviderID.anthropicOAuth
-        case .anthropic: CredentialProviderID.anthropicAPIKey
-        case .openAICompatible: CredentialProviderID.openAICompatible
-        case .openAICodex: "openai-codex"
-        case .cursor: "cursor"
-        case .devin: "devin"
-        case .kiro: "kiro"
-        case .antigravity: "antigravity"
-        case .qoder: QoderSite.global.id
-        case .qoderCN: QoderSite.cn.id
-        case .workBuddy: WorkBuddySite.china.id
-        case .workBuddyAI: WorkBuddySite.international.id
-        case .trae: TraeSite.china.id
-        case .traeIntl: TraeSite.international.id
-        case .raccoon: RaccoonOAuth.providerId
-        case .kimiCoding: KimiSite.china.id
-        case .kimiCodingGlobal: KimiSite.global.id
-        case .xai: "xai"
-        case .zai: ZaiSite.global.id
-        case .zaiCodingCN: ZaiSite.china.id
-        case .openRouter: "openrouter"
-        case .openAI: "openai-api-key"
-        case .google: "google-api-key"
-        case .deepSeek: CredentialProviderID.deepSeek
-        case .openCodeGo: OpenCodePlan.go.id
-        case .openCodeZen: OpenCodePlan.zen.id
-        }
-    }
-
     /// What `agentSignIn` runs when it names no method. A subscription's
     /// flow is kwwk's: a device code where kwwk's login announces one (RFC
     /// 8628), otherwise its page in the browser.
@@ -212,7 +180,9 @@ public enum KWWKSignIn {
                 "x-interaction-type": "chat-policy",
             ]
             let (_, response) = try await URLSession.shared.data(for: request)
-            guard let response = response as? HTTPURLResponse, (200 ..< 300).contains(response.statusCode) else {
+            guard let response = response as? HTTPURLResponse,
+                  (200 ..< 300).contains(response.statusCode) || response.statusCode == 404
+            else {
                 throw ApelinError(.unavailable, "The Copilot account did not allow this model to be enabled.")
             }
         }

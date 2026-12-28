@@ -8,6 +8,7 @@ enum AgentModelTester {
     static func run(
         _ request: AgentModelTestRequest,
         credentials: any CredentialSource,
+        dataRoot: ApelinDataRoot? = nil,
         progress: (@Sendable (AgentModelTestProgress) -> Void)? = nil,
     ) async -> AgentModelTestResponse {
         let cancellation = CancellationHandle()
@@ -22,7 +23,13 @@ enum AgentModelTester {
                 let operation = Task {
                     do {
                         try Task.checkCancellation()
-                        try await perform(request, credentials: credentials, cancellation: cancellation, report: report)
+                        try await perform(
+                            request,
+                            credentials: credentials,
+                            dataRoot: dataRoot,
+                            cancellation: cancellation,
+                            report: report,
+                        )
                     } catch {
                         report.finish(failure: safeFailure(error, phase: report.phaseName))
                     }
@@ -37,6 +44,7 @@ enum AgentModelTester {
     private static func perform(
         _ request: AgentModelTestRequest,
         credentials: any CredentialSource,
+        dataRoot: ApelinDataRoot?,
         cancellation: CancellationHandle,
         report: ModelTestReport,
     ) async throws {
@@ -48,9 +56,18 @@ enum AgentModelTester {
             report.finish(failure: unsupported)
             return
         }
-        let configuration = try AgentWorker.provider(provider: request.provider, model: request.model)
+        let configuration = try AgentWorker.provider(
+            provider: request.provider,
+            model: request.model,
+            accountID: request.accountID,
+        )
         report.begin(.credentials)
-        let resolved = try await ProviderResolver.resolve(configuration, credentials: credentials) { diagnostic in
+        let resolved = try await ProviderResolver.resolve(
+            configuration,
+            credentials: credentials,
+            modelParameters: request.modelParameters,
+            dataRoot: dataRoot,
+        ) { diagnostic in
             // The resolver emits this only after the saved credential read.
             // Do not keep the diagnostic or any credential in the report.
             if diagnostic.hasPrefix("provider credentials read in ") { report.begin(.preparation) }
@@ -64,8 +81,8 @@ enum AgentModelTester {
         report.beginRequest()
         let stream = try await KWWKAI.stream(
             model: resolved.model,
-            context: context(),
-            options: options(auth: auth, cancellation: cancellation),
+            context: context(for: resolved.model),
+            options: options(for: resolved.model, auth: auth, cancellation: cancellation),
         )
         for await event in stream {
             try Task.checkCancellation()
@@ -87,6 +104,18 @@ enum AgentModelTester {
         Context(systemPrompt: nil, messages: [.user(UserMessage(text: "Hi"))], tools: nil)
     }
 
+    static func context(for model: Model) -> Context {
+        if model.api == "chatgpt-codex" || model.api == "openai-codex-responses" {
+            // Codex /backend-api/codex/responses rejects requests with missing/empty instructions.
+            return Context(
+                systemPrompt: "You are a helpful assistant.",
+                messages: [.user(UserMessage(text: "Hi"))],
+                tools: nil,
+            )
+        }
+        return context()
+    }
+
     static func options(auth: ResolvedProviderAuth?, cancellation: CancellationHandle) -> StreamOptions {
         StreamOptions(
             maxTokens: 2048,
@@ -99,6 +128,23 @@ enum AgentModelTester {
             toolChoice: ToolChoice.none,
             verbose: false,
         )
+    }
+
+    static func options(
+        for model: Model,
+        auth: ResolvedProviderAuth?,
+        cancellation: CancellationHandle,
+    ) -> StreamOptions {
+        var opts = options(auth: auth, cancellation: cancellation)
+        if (model.api == "chatgpt-codex" || model.api == "openai-codex-responses"), model.reasoning {
+            // Avoid sending `reasoning: {effort: "none"}` on Codex models that forbid `off`/`none`.
+            let offEntry = model.thinkingLevelMap?["off"]
+            let offDisallowed = (offEntry != nil && offEntry! == nil) || model.thinkingLevelMap == nil
+            if offDisallowed {
+                opts.reasoning = .low
+            }
+        }
+        return opts
     }
 
     /// `start` can be emitted locally, before a connection. Text-start is not
@@ -156,11 +202,25 @@ enum AgentModelTester {
         let reason: String
         switch failure.outcome {
         case .signInRequired: reason = "Authentication failed. Sign in again."
-        case .accessDenied: reason = "This account is not allowed to use the model."
+        case .accessDenied:
+            let detail = sanitizedSummary(failure.message)
+            reason = detail.isEmpty
+                ? "This account is not allowed to use the model."
+                : "This account is not allowed to use the model (\(detail))."
         case .quotaExhausted: reason = "The model account's quota is exhausted."
         case .rateLimited: reason = "The model provider rate-limited the request."
         case .contextTooLong: reason = "The model provider rejected the input as too large."
-        case .requestRejected: reason = "The model provider rejected the request."
+        case .requestRejected:
+            if failure.httpStatus == 404,
+               failure.message.localizedCaseInsensitiveContains("this account is not served")
+            {
+                reason = "This account does not have access to the selected model."
+            } else {
+                let detail = sanitizedSummary(failure.message)
+                reason = detail.isEmpty
+                    ? "The model provider rejected the request."
+                    : "The model provider rejected the request (\(detail))."
+            }
         case .serviceUnavailable: reason = "The model provider is unavailable."
         case .timeout: reason = "The model request timed out."
         case .network: reason = "The connection to the model provider failed."
@@ -170,5 +230,29 @@ enum AgentModelTester {
         }
         let status = failure.httpStatus.map { " HTTP \($0)." } ?? ""
         return "\(reason)\(status) Stage: \(phase)."
+    }
+
+    private static func sanitizedSummary(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("antigravity:") {
+            text = String(text.dropFirst("antigravity:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for pattern in [
+            #"https?://\S+"#,
+            #"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"#,
+            #"\b(?:sk-|AIza|ya29\.)[A-Za-z0-9._~+/=-]+"#,
+        ] {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        text = text.components(separatedBy: .newlines).joined(separator: " ")
+        while text.contains("  ") {
+            text = text.replacingOccurrences(of: "  ", with: " ")
+        }
+        text = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,:;")))
+        guard !text.isEmpty else { return "" }
+        if text.count > 180 {
+            return String(text.prefix(180)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return text
     }
 }

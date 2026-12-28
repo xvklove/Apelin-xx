@@ -39,8 +39,12 @@ public enum ProviderConfiguration: Sendable, Hashable, Codable {
 
     /// Converts the protocol's provider choice for an auxiliary operation.
     /// Auxiliary defaults always carry a concrete model identifier.
-    public static func auxiliary(provider: AgentProvider, model: String) -> Self {
-        switch provider {
+    public static func auxiliary(provider: AgentProvider, model: String, accountID: String? = nil) -> Self {
+        let resolvedAccount = AccountIDs.resolved(accountID, for: provider)
+        if resolvedAccount != provider.storeID {
+            return .stored(storeID: resolvedAccount, model: model)
+        }
+        return switch provider {
         case .githubCopilot: .githubCopilot(model: model)
         case .anthropic: .anthropic(model: model, oauth: false)
         case .anthropicOAuth: .anthropic(model: model, oauth: true)
@@ -128,6 +132,28 @@ public enum ProviderResolver {
         if let reasoning = parameters.reasoning {
             model.reasoning = reasoning
         }
+        if let wireAPI = parameters.wireAPI, !wireAPI.isEmpty {
+            model.api = wireAPI
+        }
+        if let efforts = parameters.reasoningEfforts, !efforts.isEmpty {
+            if parameters.reasoning == nil {
+                model.reasoning = efforts != [.off]
+            }
+            if model.api == "chatgpt-codex" {
+                let allowed = Set(efforts.map(\.rawValue))
+                var map: [String: String?] = [:]
+                for level in AgentReasoningEffort.allCases {
+                    map[level.rawValue] = allowed.contains(level.rawValue) ? level.rawValue : nil
+                }
+                model.thinkingLevelMap = map
+            }
+        }
+        if let tiers = parameters.serviceTiers {
+            let mapped = tiers.compactMap { ServiceTier(rawValue: $0.rawValue) }
+            var compat = model.compat ?? ModelCompat()
+            compat.serviceTiers = mapped
+            model.compat = compat
+        }
         return model
     }
 
@@ -137,6 +163,8 @@ public enum ProviderResolver {
         _ configuration: ProviderConfiguration,
         credentials: any CredentialSource,
         modelParameters: AgentModelParameters? = nil,
+        quotaStore: QuotaCacheStore? = nil,
+        dataRoot: ApelinDataRoot? = nil,
         diagnostic: @Sendable (String) -> Void = { _ in },
     ) async throws -> ResolvedProvider {
         let reading = Date()
@@ -152,15 +180,44 @@ public enum ProviderResolver {
         // never writes them anywhere. Only this account's refresher is made;
         // API keys need none, and Kimi's identity never reaches for ~/.kwwk.
         let preparing = Date()
-        let manager = OAuthManager(source: credentials, providers: KimiIdentity.refreshers(for: storeID))
+        // A second account of one provider refreshes through the provider's
+        // flow and keeps its own credential (owner, 2026-11-28).
+        let base = AccountIDs.base(of: storeID)
+        let refreshers = KimiIdentity.refreshers(for: base)
+        let manager = OAuthManager(
+            source: credentials,
+            providers: base == storeID ? refreshers : refreshers.map { AccountRefresher(base: $0, id: storeID) },
+        )
         diagnostic("provider refreshers prepared in \(elapsed(since: preparing))")
         let registering = Date()
-        guard let resolved = try await ProviderRegistration.resolve(
-            storeID: storeID,
-            manager: manager,
-            modelOverride: configuration.modelID,
-            parameters: modelParameters,
-        ) else {
+        let modelID = configuration.modelID
+        let resolved: ResolvedAuth?
+        do {
+            resolved = try await Deadline.within(wait) {
+                try await ProviderRegistration.resolve(
+                    storeID: storeID,
+                    manager: manager,
+                    modelOverride: modelID,
+                    parameters: modelParameters,
+                    quotaStore: quotaStore,
+                    dataRoot: dataRoot,
+                    refreshAntigravityCatalog: !(credentials is DeliveredCredentialSource),
+                )
+            }
+        } catch is Deadline.Exceeded {
+            throw ProviderResolutionError.unresolved(
+                message: "The model provider did not answer in time.",
+                reason: network.isSatisfied() ? .timeout : .offline,
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ProviderResolutionError.unresolved(
+                message: ErrorDescription.localized(error.localizedDescription),
+                reason: FailureReason.of(error, hasRoute: network.isSatisfied()),
+            )
+        }
+        guard let resolved else {
             throw ProviderResolutionError.missingCredentials(storeID)
         }
         diagnostic("provider registered in \(elapsed(since: registering))")

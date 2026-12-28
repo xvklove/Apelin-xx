@@ -1,4 +1,6 @@
+import AlertController
 import ApelinProtocol
+import SPIndicator
 import Then
 import UIKit
 
@@ -30,15 +32,23 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
 
     private enum Section: Hashable {
         case group(Group)
+        case catalog
         case status
     }
 
     private enum Row: Equatable {
-        case account(AgentAccount)
+        case account(AgentAccount, AgentQuotaSnapshot?)
+        case updateCatalog(updating: Bool, summary: String)
         case status(Status)
+        /// One row per account, not per provider: two sign-ins of one
+        /// provider are two rows, and a diffable data source refuses two
+        /// identifiers that are the same (owner, 2026-11-28).
         var id: String {
             switch self {
-            case let .account(account): account.provider.rawValue
+            case let .account(account, _):
+                "account:" + (account.storeID ?? account.provider.rawValue)
+            case .updateCatalog:
+                "catalog:update"
             case .status: "status"
             }
         }
@@ -50,18 +60,29 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
     ) { [weak self] _, _, row in
         guard let self else { return nil }
         switch row {
-        case let .account(account): return accountCell(account)
+        case let .account(account, quota): return accountCell(account, quota: quota)
+        case let .updateCatalog(updating, summary): return catalogCell(updating: updating, summary: summary)
         case let .status(status): return statusCell(status)
         }
     }
 
+    private struct QuotaKey: Hashable {
+        let provider: AgentProvider
+        let poolID: String
+    }
+
     /// The accounts as apelin-agent last listed them.
     private var accounts: [AgentAccount] = []
+    private var quotas: [QuotaKey: AgentQuotaSnapshot] = [:]
     @objc private dynamic var loaded = false
+    @objc private dynamic var refreshingQuotas = false
+    @objc private dynamic var updatingCatalog = false
     @objc private dynamic var failure: Error?
     @objc private dynamic var query = ""
     private var sections: [(Section, [Row])] = [(.status, [.status(.loading)])]
     private var loader: Task<Void, Never>?
+    private var quotaLoader: Task<Void, Never>?
+    private var catalogLoader: Task<Void, Never>?
     private let search = UISearchController(searchResultsController: nil)
 
     init() {
@@ -74,13 +95,31 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         loader?.cancel()
+        quotaLoader?.cancel()
+        catalogLoader?.cancel()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(apelin_accountNamesChanged),
+            name: .accountNamesChanged,
+            object: nil,
+        )
         title = String(localized: "Model Providers")
         navigationItem.backButtonDisplayMode = .minimal
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.clockwise"),
+            primaryAction: UIAction { [weak self] _ in self?.refreshQuotasManually() },
+        ).then {
+            $0.accessibilityLabel = String(localized: "Refresh Quotas")
+        }
+        refreshControl = UIRefreshControl().then {
+            $0.addAction(UIAction { [weak self] _ in self?.refreshQuotasManually() }, for: .valueChanged)
+        }
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
         search.searchBar.placeholder = String(localized: "Search")
@@ -89,13 +128,17 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
         dataSource.headerTitle = { section in
-            if case let .group(group) = section {
+            switch section {
+            case let .group(group):
                 return group.title
+            case .catalog:
+                return String(localized: "Model Catalog")
+            case .status:
+                return nil
             }
-            return nil
         }
         dataSource.footerTitle = { [weak self] section in
-            guard let self, section == sections.last?.0, case .group = section else { return nil }
+            guard let self, section == sections.last?.0, section != .status else { return nil }
             return String(localized: "Credentials stay in this device’s keychain.")
         }
         dataSource.update(sections)
@@ -122,7 +165,82 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
             guard let self else { return }
             loaded = true
             regroup()
+            loadQuotas(mode: .attentionGated, force: false)
         }
+    }
+
+    private func loadQuotas(mode: AgentQuotaFetchMode, force: Bool) {
+        guard accounts.contains(where: \.signedIn) else {
+            refreshControl?.endRefreshing()
+            return
+        }
+        quotaLoader?.cancel()
+        quotaLoader = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                refreshingQuotas = false
+                refreshControl?.endRefreshing()
+                navigationItem.rightBarButtonItem?.isEnabled = true
+            }
+            let response = try? await ApelinService.app.agentProviderQuota(
+                provider: nil,
+                mode: mode,
+                foreground: true,
+                force: force,
+            )
+            guard !Task.isCancelled, let response else { return }
+            var next: [QuotaKey: AgentQuotaSnapshot] = [:]
+            for snap in response.quotas {
+                next[QuotaKey(provider: snap.provider, poolID: snap.poolID)] = snap
+            }
+            quotas = next
+            regroup()
+            if mode == .manualRefresh, !response.quotas.isEmpty {
+                SPIndicator.present(
+                    title: String(localized: "Quotas Updated"),
+                    preset: .done,
+                    haptic: .success,
+                )
+            }
+        }
+    }
+
+    @objc(apelin_refreshQuotasManually) private dynamic func refreshQuotasManually() {
+        guard !refreshingQuotas else {
+            refreshControl?.endRefreshing()
+            return
+        }
+        let now = Date()
+        let queryable = quotas.values.filter { $0.kind != .billingLink }
+        let debounces = queryable.compactMap(\.manualDebounceUntil).filter { $0 > now }
+        if !queryable.isEmpty, debounces.count == queryable.count, let earliestDebounce = debounces.min() {
+            let seconds = max(1, Int(ceil(earliestDebounce.timeIntervalSince(now))))
+            refreshControl?.endRefreshing()
+            SPIndicator.present(
+                title: String(localized: "Try Again in \(seconds)s"),
+                preset: .error,
+                haptic: .warning,
+            )
+            return
+        }
+        refreshingQuotas = true
+        navigationItem.rightBarButtonItem?.isEnabled = false
+        loadQuotas(mode: .manualRefresh, force: true)
+    }
+
+    private func quota(for account: AgentAccount) -> AgentQuotaSnapshot? {
+        if let poolID = account.poolID,
+           let exact = quotas[QuotaKey(provider: account.provider, poolID: poolID)]
+        {
+            return exact
+        }
+        let matches = quotas.values.filter { $0.provider == account.provider }
+        if let label = account.account,
+           let labeled = matches.first(where: { $0.accountLabel == label })
+        {
+            return labeled
+        }
+        return matches.first
     }
 
     @objc dynamic func updateSearchResults(for searchController: UISearchController) {
@@ -140,13 +258,24 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         } else {
             let shown = query.isEmpty
                 ? accounts
-                : accounts.filter { $0.provider.displayName.localizedStandardContains(query) }
+                : accounts.filter {
+                    $0.provider.displayName.localizedStandardContains(query)
+                        // an endpoint is found by the host it was signed in to as well
+                        || ($0.account ?? "").localizedStandardContains(query)
+                        || (AccountNames.customName(for: $0.provider, storeID: $0.storeID) ?? "")
+                            .localizedStandardContains(query)
+                }
             let groups: [(Group, [AgentAccount])] = [
                 (.signedIn, shown.filter(\.signedIn)),
                 (.accounts, shown.filter { !$0.signedIn && $0.method != .apiKey }),
                 (.keys, shown.filter { !$0.signedIn && $0.method == .apiKey }),
             ]
-            sections = groups.filter { !$0.1.isEmpty }.map { (.group($0.0), $0.1.map(Row.account)) }
+            sections = groups.filter { !$0.1.isEmpty }.map { group, items in
+                (.group(group), items.map { Row.account($0, quota(for: $0)) })
+            }
+            if query.isEmpty, !accounts.isEmpty {
+                sections.append((.catalog, [.updateCatalog(updating: updatingCatalog, summary: catalogSummaryText)]))
+            }
             if sections.isEmpty {
                 sections = [(.status, [.status(.noResults)])]
             }
@@ -157,8 +286,40 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
     // MARK: - Table
 
     private func account(at indexPath: IndexPath) -> AgentAccount? {
-        guard case let .account(account)? = dataSource.value(at: indexPath) else { return nil }
+        guard case let .account(account, _)? = dataSource.value(at: indexPath) else { return nil }
         return account
+    }
+
+    private var catalogSummaryText: String {
+        if updatingCatalog {
+            return String(localized: "Updating…")
+        }
+        guard let summary = ModelDataRefresh.currentSummary() else {
+            return String(localized: "Download latest model definitions")
+        }
+        if let updatedAt = summary.updatedAt {
+            let dateText = updatedAt.formatted(date: .abbreviated, time: .shortened)
+            return String(localized: "\(summary.count.formatted()) models · Updated \(dateText)")
+        }
+        return String(localized: "\(summary.count.formatted()) models")
+    }
+
+    private func catalogCell(updating: Bool, summary: String) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        var content = UIListContentConfiguration.stackedValueCell()
+        content.text = String(localized: "Update Model Catalog")
+        content.secondaryText = summary
+        content.secondaryTextProperties.color = .secondaryLabel
+        content.image = UIImage(systemName: "arrow.triangle.2.circlepath")
+        cell.contentConfiguration = content
+        if updating {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            cell.accessoryView = spinner
+        } else {
+            cell.accessoryType = .none
+        }
+        return cell
     }
 
     private func statusCell(_ status: Status) -> UITableViewCell {
@@ -187,24 +348,24 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         }
     }
 
-    /// The provider's mark and name on one line; signed in, who as under the
-    /// name and a `…` menu at the end.
-    private func accountCell(_ account: AgentAccount) -> UITableViewCell {
+    /// The provider's mark and name on one line; signed in, who as + quota
+    /// summary under the name and a `…` menu at the end.
+    private func accountCell(_ account: AgentAccount, quota: AgentQuotaSnapshot?) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         var content: UIListContentConfiguration
         if account.signedIn {
             content = .stackedValueCell()
-            content.secondaryText = Self.signedInLine(account)
-            content.secondaryTextProperties.color = .secondaryLabel
-            content.secondaryTextProperties.numberOfLines = 1
+            content.secondaryText = Self.signedInLine(account, quota: quota)
+            content.secondaryTextProperties.color = quota?.status == .exhausted ? .systemOrange : .secondaryLabel
+            content.secondaryTextProperties.numberOfLines = 2
 
             cell.accessoryView = menuButton(account)
-            cell.selectionStyle = .none
+            cell.selectionStyle = .default
         } else {
             content = .cell()
             cell.accessoryType = .disclosureIndicator
         }
-        content.text = account.provider.displayName
+        content.text = account.signedIn ? AccountNames.title(for: account) : account.provider.displayName
         content.textProperties.numberOfLines = 1
         content.image = account.provider.icon
         content.imageProperties.maximumSize = CGSize(width: 29, height: 29)
@@ -213,13 +374,41 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         return cell
     }
 
-    private static func signedInLine(_ account: AgentAccount) -> String {
-        var parts = [account.account ?? String(localized: "Signed In")]
+    @objc private dynamic func apelin_accountNamesChanged() {
+        regroup()
+    }
+
+    /// Who is signed in, expiry if any, and concise quota summary.
+    private static func signedInLine(_ account: AgentAccount, quota: AgentQuotaSnapshot?) -> String {
+        let hasCustomName = AccountNames.customName(for: account.provider, storeID: account.storeID) != nil
+        let defaultName: String
+        if let accountLabel = account.account, !accountLabel.isEmpty {
+            defaultName = accountLabel
+        } else if let number = account.storeID.flatMap(AgentAccountID.number(of:)) {
+            defaultName = String(localized: "Account \(number)")
+        } else {
+            defaultName = String(localized: "Signed In")
+        }
+        var line: String
+        if hasCustomName {
+            if let accountLabel = account.account, !accountLabel.isEmpty {
+                line = "\(account.provider.displayName) · \(accountLabel)"
+            } else {
+                line = account.provider.displayName
+            }
+        } else {
+            line = defaultName
+        }
         if let expiresAt = account.expiresAt {
             let date = expiresAt.formatted(date: .abbreviated, time: .shortened)
-            parts.append(expiresAt < Date() ? String(localized: "Expired \(date)") : String(localized: "Until \(date)"))
+            line = expiresAt < Date()
+                ? String(localized: "\(line), expired \(date)")
+                : String(localized: "\(line), until \(date)")
         }
-        return parts.joined(separator: " · ")
+        if let quota, let summary = QuotaFormatting.summaryText(for: quota), !summary.isEmpty {
+            return "\(line) · \(summary)"
+        }
+        return line
     }
 
     /// `…` with no circle, its menu read each time it opens.
@@ -238,11 +427,24 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
     private func accountActions(_ account: AgentAccount) -> [UIMenuElement] {
         [
             UIAction(
+                title: String(localized: "Quota & Details"),
+                image: UIImage(systemName: "chart.bar"),
+            ) { [weak self] _ in
+                self?.openQuotaDetail(account)
+            },
+            UIAction(
+                title: String(localized: "Rename Account"),
+                image: UIImage(systemName: "tag"),
+            ) { [weak self] _ in
+                self?.renameAccount(account)
+            },
+            UIAction(
                 title: String(localized: "Edit"),
                 image: UIImage(systemName: account.isAPIKeyAccount ? "pencil" : "arrow.clockwise"),
             ) { [weak self] _ in
                 self?.signIn(account)
             },
+            addAccountAction(for: account.provider),
             UIAction(
                 title: String(localized: "Models"),
                 image: UIImage(systemName: "checklist"),
@@ -268,7 +470,10 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
     }
 
     override func tableView(_: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        account(at: indexPath).map { !$0.signedIn } ?? false
+        if case .updateCatalog? = dataSource.value(at: indexPath) {
+            return !updatingCatalog
+        }
+        return account(at: indexPath) != nil
     }
 
     override func tableView(
@@ -284,11 +489,83 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard let account = account(at: indexPath), !account.signedIn else { return }
-        signIn(account)
+        if case .updateCatalog? = dataSource.value(at: indexPath) {
+            refreshCatalog()
+            return
+        }
+        guard let account = account(at: indexPath) else { return }
+        if account.signedIn {
+            openQuotaDetail(account)
+        } else {
+            signIn(account)
+        }
+    }
+
+    private func refreshCatalog() {
+        guard !updatingCatalog else { return }
+        updatingCatalog = true
+        regroup()
+        catalogLoader?.cancel()
+        catalogLoader = Task { [weak self] in
+            do {
+                _ = try await ModelDataRefresh.forceRefresh()
+                guard !Task.isCancelled, let self else { return }
+                updatingCatalog = false
+                load()
+                SPIndicator.present(
+                    title: String(localized: "Catalog Updated"),
+                    preset: .done,
+                    haptic: .success,
+                )
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                updatingCatalog = false
+                regroup()
+                presentNotice(
+                    title: "Unable to Update Catalog",
+                    message: error.localizedDescription,
+                )
+            }
+        }
     }
 
     // MARK: - Acting
+
+    /// A second, third … account of one provider (owner, 2026-11-28): the
+    /// lowest free slot, signed in on a page of its own, so its key and its
+    /// quota are that account's and never the first one's.
+    private func addAccountAction(for provider: AgentProvider) -> UIKit.UIAction {
+        let ids = accounts.filter { $0.provider == provider }.compactMap(\.storeID)
+        let base = ids.first.map(AgentAccountID.base(of:)) ?? provider.rawValue
+        let free = AgentAccountID.next(base: base, taken: Set(ids))
+        // The methods are the worker's to name: the provider's unsaved row,
+        // which every list carries, is what a new account is signed in with.
+        let template = accounts.first { $0.provider == provider && !$0.signedIn }
+            ?? accounts.first { $0.provider == provider }
+        return UIKit.UIAction(
+            title: String(localized: "Add Account"),
+            image: UIImage(systemName: "person.badge.plus"),
+            attributes: (free == nil || template == nil) ? .disabled : [],
+        ) { [weak self] _ in
+            guard let self, let free, let template else { return }
+            signIn(AgentAccount(
+                provider: provider,
+                method: template.method,
+                alternativeMethods: template.alternativeMethods,
+                signedIn: false,
+                storeID: free,
+            ))
+        }
+    }
+
+    private func openQuotaDetail(_ account: AgentAccount) {
+        let page = ProviderQuotaDetailController(
+            account: account,
+            initialQuota: quota(for: account),
+            onAccountsChanged: { [weak self] in self?.load() },
+        )
+        navigationController?.pushViewController(page, animated: true)
+    }
 
     private func signIn(_ account: AgentAccount) {
         let page = ProviderLoginController(account: account)
@@ -299,22 +576,42 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         presentPageAsFormSheet(page)
     }
 
-    private func confirmSignOut(_ provider: AgentProvider) {
+    /// An OpenAI-compatible endpoint is named by its host: there can be
+    /// several, all with the provider's one name.
+    private func renameAccount(_ account: AgentAccount) {
+        let alert = AlertInputViewController(
+            title: "Rename Account",
+            message: "Enter a custom name for this account, or leave it empty to use the default name.",
+            placeholder: "Account Name",
+            text: AccountNames.customName(for: account.provider, storeID: account.storeID) ?? "",
+            doneButtonText: "Rename",
+        ) { [weak self] name in
+            AccountNames.save(name, for: account.provider, storeID: account.storeID)
+            self?.regroup()
+        }
+        present(alert, animated: true)
+    }
+
+    private func confirmSignOut(_ account: AgentAccount) {
+        let provider = account.provider
+        let name = AccountNames.customName(for: provider, storeID: account.storeID)
+            ?? (provider.kind == .openAICompatible ? account.account ?? provider.displayName : provider.displayName)
         presentConfirmation(
-            title: "Sign Out of \(provider.displayName)?",
+            title: "Sign Out of \(name)?",
             message: "Agent sessions that use it stop working until you sign in again.",
             confirmTitle: "Sign Out",
             destructive: true,
         ) { [weak self] in
-            self?.signOut(provider)
+            self?.signOut(provider, accountID: account.storeID)
         }
     }
 
-    private func signOut(_ provider: AgentProvider) {
+    private func signOut(_ provider: AgentProvider, accountID: String?) {
         Task { [weak self] in
             do {
-                try await ApelinService.app.agentSignOut(provider: provider)
-                EnabledModels.remove(for: provider)
+                try await ApelinService.app.agentSignOut(provider: provider, accountID: accountID)
+                EnabledModels.remove(for: provider, storeID: accountID)
+                AccountNames.remove(for: provider, storeID: accountID)
                 self?.load()
             } catch {
                 self?.presentNotice(title: "Unable to Sign Out", message: error.readableMessage)

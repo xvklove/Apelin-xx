@@ -44,6 +44,8 @@ public actor AccountDesk {
     private let listener: OAuthLoopbackFactory
     private let timeoutSeconds: Double
     private let verifyKey: @Sendable (AgentProvider, OAuthCredentials, String?) async throws -> Void
+    private let quotaTransport: any QuotaHTTPTransport
+    private var quotaCoordinators: [URL: QuotaCoordinator] = [:]
     private var keyVerification: (run: SignInRun, task: Task<Void, Error>)?
     private var running: SignInRun?
 
@@ -53,12 +55,14 @@ public actor AccountDesk {
         listener: @escaping OAuthLoopbackFactory = AccountDesk.nioListener,
         timeoutSeconds: Double = Double(AgentSignInRequest.timeoutSeconds),
         verifyKey: @escaping @Sendable (AgentProvider, OAuthCredentials, String?) async throws -> Void = ProviderKeyVerification.verify,
+        quotaTransport: any QuotaHTTPTransport = URLSessionQuotaTransport.shared,
     ) {
         self.store = store
         self.login = login
         self.listener = listener
         self.timeoutSeconds = timeoutSeconds
         self.verifyKey = verifyKey
+        self.quotaTransport = quotaTransport
     }
 
     /// kwwk's NIO listener with Apelin's own pages.
@@ -106,50 +110,86 @@ public actor AccountDesk {
         let stored = await Set(store.providerIds())
         var accounts: [AgentAccount] = []
         accounts.reserveCapacity(AgentProvider.signInOrder.count)
-        for provider in AgentProvider.signInOrder {
-            let accountStarted = DispatchTime.now().uptimeNanoseconds
-            let requested = extraModels[provider.rawValue] ?? []
-            let others = Array(provider.signInMethods.dropFirst())
-            var account = AgentAccount(
-                provider: provider,
-                method: provider.signInMethod,
-                alternativeMethods: others.isEmpty ? nil : others,
-                signedIn: stored.contains(provider.storeID),
-            )
-            // An item that does not decode is still signed in: Sign Out is
-            // how it goes away, and the account names no model.
-            if account.signedIn, let credentials = try? await store.credentials(for: provider.storeID) {
-                account.account = Self.accountLabel(provider, credentials)
-                account.expiresAt = Self.lapses(credentials)
-                let models = onlyExtraModels
-                    ? Self.narrowed(requested)
-                    : Self.widened(requested, provider: provider, credentials: credentials)
-                account.models = models
-                // A narrower account with no model leaves the catalogs nothing
-                // to name, and reading them for it costs a file check apiece.
-                // The whole list keeps every field it always carried, empty
-                // model list or not, so nothing else changes for it.
-                if !models.isEmpty || !onlyExtraModels {
-                    let facts = ProviderModels.catalogFacts(provider, credentials: credentials, models: models)
-                    let tiers = ProviderModels.serviceTiers(provider, credentials: credentials)
-                    if onlyExtraModels {
-                        let asked = Set(models)
-                        account.reasoningEfforts = facts.reasoningEfforts.filter { asked.contains($0.key) }
-                        account.serviceTiers = tiers.filter { asked.contains($0.key) }
-                        account.capabilities = facts.capabilities
-                    } else {
-                        account.reasoningEfforts = facts.reasoningEfforts
-                        account.serviceTiers = tiers
-                        account.capabilities = facts.capabilities
-                    }
+        for listedProvider in AgentProvider.signInOrder {
+            for provider in Self.listed(listedProvider, stored: stored) {
+                let others = Array(provider.signInMethods.dropFirst())
+                let ids = Self.accountIDs(of: provider, stored: stored)
+                guard !ids.isEmpty else {
+                    accounts.append(AgentAccount(
+                        provider: provider,
+                        method: provider.signInMethod,
+                        alternativeMethods: others.isEmpty ? nil : others,
+                        signedIn: false,
+                        storeID: provider.storeID,
+                    ))
+                    continue
                 }
-                account.usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials) ? true : nil
-            }
-            accounts.append(account)
-            if account.signedIn {
-                Self.log.notice(
-                    "listed \(provider.storeID, privacy: .public) in \(Self.milliseconds(since: accountStarted), privacy: .public) ms: \(account.models?.count ?? 0, privacy: .public) models, catalog \(account.capabilities == nil ? 0 : 1, privacy: .public)",
+                // Every account the provider has, its first included: one row
+                // each, told apart by the account id (owner, 2026-11-28).
+                for id in ids {
+                let requested = extraModels[id]
+                    ?? (AccountIDs.number(of: id) == nil ? extraModels[provider.rawValue] : nil)
+                    ?? []
+                let accountStarted = DispatchTime.now().uptimeNanoseconds
+                var account = AgentAccount(
+                    provider: provider,
+                    method: provider.signInMethod,
+                    alternativeMethods: others.isEmpty ? nil : others,
+                    signedIn: true,
+                    storeID: id,
                 )
+                // An item that does not decode is still signed in: Sign Out is
+                // how it goes away, and the account names no model.
+                if let credentials = try? await store.credentials(for: id) {
+                    account.account = Self.accountLabel(provider, credentials)
+                    account.expiresAt = Self.lapses(credentials)
+                    let models = onlyExtraModels
+                        ? Self.narrowed(requested)
+                        : Self.widened(
+                            requested,
+                            provider: provider,
+                            storeID: id,
+                            credentials: credentials,
+                            dataRoot: dataRoot,
+                        )
+                    account.models = models
+                    // A narrower account with no model leaves the catalogs nothing
+                    // to name, and reading them for it costs a file check apiece.
+                    // The whole list keeps every field it always carried, empty
+                    // model list or not, so nothing else changes for it.
+                    if !models.isEmpty || !onlyExtraModels {
+                        let facts = ProviderModels.catalogFacts(
+                            provider,
+                            storeID: id,
+                            credentials: credentials,
+                            models: models,
+                            dataRoot: dataRoot,
+                        )
+                        if onlyExtraModels {
+                            let asked = Set(models)
+                            account.reasoningEfforts = facts.reasoningEfforts.filter { asked.contains($0.key) }
+                            account.serviceTiers = facts.serviceTiers.filter { asked.contains($0.key) }
+                            account.capabilities = facts.capabilities
+                        } else {
+                            account.reasoningEfforts = facts.reasoningEfforts
+                            account.serviceTiers = facts.serviceTiers
+                            account.capabilities = facts.capabilities
+                        }
+                    }
+                    let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials)
+                    account.usesAPIKey = usesAPIKey ? true : nil
+                    account.poolID = QuotaPoolIdentity.poolID(
+                        provider: provider,
+                        storeID: id,
+                        credentials: credentials,
+                        usesAPIKey: usesAPIKey,
+                    )
+                }
+                accounts.append(account)
+                Self.log.notice(
+                    "listed \(id, privacy: .public) in \(Self.milliseconds(since: accountStarted), privacy: .public) ms, \(account.models?.count ?? 0, privacy: .public) models",
+                )
+                }
             }
         }
         Self.log.notice(
@@ -158,14 +198,29 @@ public actor AccountDesk {
         return AgentAccountListResponse(accounts: accounts)
     }
 
+    /// The account ids one provider row stands for: its own when signed in,
+    /// then `#2`, `#3` … for the accounts added after it (owner, 2026-11-28).
+    static func accountIDs(of provider: AgentProvider, stored: Set<String>) -> [String] {
+        var ids: [String] = []
+        if stored.contains(provider.storeID) {
+            ids.append(provider.storeID)
+        }
+        for number in 2 ... AccountIDs.maximum where stored.contains(AccountIDs.extra(provider, number)) {
+            ids.append(AccountIDs.extra(provider, number))
+        }
+        return ids
+    }
+
     /// The whole list with the caller's own models added: what every account
     /// list answered before there was a narrower one.
     static func widened(
         _ extraModels: [String],
         provider: AgentProvider,
+        storeID: String? = nil,
         credentials: OAuthCredentials,
+        dataRoot: ApelinDataRoot? = nil,
     ) -> [String] {
-        var models = ProviderModels.list(provider, credentials: credentials)
+        var models = ProviderModels.list(provider, storeID: storeID, credentials: credentials, dataRoot: dataRoot)
         var known = Set(models)
         for id in extraModels where known.insert(id).inserted {
             models.append(id)
@@ -184,8 +239,12 @@ public actor AccountDesk {
 
     /// The explicit app-only editor reads the saved key directly; no task is
     /// created and neither account listings nor sign-in events expose it.
-    public func apiConfiguration(for provider: AgentProvider) async throws -> AgentAPIConfigurationResponse {
-        guard let credentials = try await store.credentials(for: provider.storeID) else {
+    public func apiConfiguration(
+        for provider: AgentProvider,
+        accountID: String? = nil,
+    ) async throws -> AgentAPIConfigurationResponse {
+        let accountID = AccountIDs.resolved(accountID, for: provider)
+        guard let credentials = try await store.credentials(for: accountID) else {
             throw ApelinError(.notFound, "No saved API configuration was found. Sign in to the provider first.")
         }
         guard ProviderModels.usesAPIKey(provider, credentials: credentials) else {
@@ -204,22 +263,191 @@ public actor AccountDesk {
         return AgentAPIConfigurationResponse(values: values)
     }
 
-    public func signOut(_ provider: AgentProvider) async throws {
-        do {
-            try await store.remove(provider.storeID)
-        } catch {
-            throw ApelinError(
-                .internal,
-                "Unable to remove the saved sign-in: \(error.localizedDescription). Try again.",
-            )
+    /// Forgets one account, or with no `accountID` every account the provider
+    /// has, its first included (owner, 2026-11-28).
+    public func signOut(
+        _ provider: AgentProvider,
+        accountID: String? = nil,
+        dataRoot: ApelinDataRoot? = nil,
+    ) async throws {
+        if let accountID, !accountID.isEmpty,
+           !AccountIDs.belongs(accountID, to: provider)
+        {
+            throw ApelinError(.badRequest, "\(accountID) is not an account of \(provider.rawValue).")
         }
+        let ids = accountID.map { [$0] }
+            ?? ([provider.storeID] + (2 ... AccountIDs.maximum).map { AccountIDs.extra(provider, $0) })
+        var removedCredentials: [(id: String, credentials: OAuthCredentials)] = []
+        for id in ids {
+            if let existing = try? await store.credentials(for: id) {
+                removedCredentials.append((id, existing))
+            }
+        }
+        for id in ids {
+            if (try? await store.credentials(for: id)) == nil { continue }
+            do {
+                try await store.remove(id)
+            } catch {
+                throw ApelinError(
+                    .internal,
+                    "Unable to remove the saved sign-in: \(error.localizedDescription). Try again.",
+                )
+            }
+            if provider == .antigravity {
+                AntigravityModelCache.shared.remove(storeID: id, dataRoot: dataRoot)
+            } else {
+                ProviderModelCache.shared.remove(storeID: id, dataRoot: dataRoot)
+            }
+        }
+        if let dataRoot, !removedCredentials.isEmpty {
+            let remainingIDs = await store.providerIds()
+            var remainingDigests: Set<String> = []
+            for otherID in remainingIDs {
+                if let otherCreds = try? await store.credentials(for: otherID) {
+                    remainingDigests.insert("key:\(QuotaPoolIdentity.keyDigestPrefix16(for: otherCreds.access))")
+                }
+            }
+            let cacheStore = QuotaCacheStore(dataRoot: dataRoot)
+            for item in removedCredentials {
+                let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: item.credentials)
+                let poolID = QuotaPoolIdentity.poolID(
+                    provider: provider,
+                    storeID: item.id,
+                    credentials: item.credentials,
+                    usesAPIKey: usesAPIKey,
+                )
+                if !(poolID.hasPrefix("key:") && remainingDigests.contains(poolID)) {
+                    cacheStore.clearPool(poolID: poolID)
+                }
+            }
+        }
+    }
+
+    // MARK: - Provider Quota
+
+    private func quotaCoordinator(for dataRoot: ApelinDataRoot) -> QuotaCoordinator {
+        if let existing = quotaCoordinators[dataRoot.url] {
+            return existing
+        }
+        let coordinator = QuotaCoordinator(
+            store: QuotaCacheStore(dataRoot: dataRoot),
+            transport: quotaTransport,
+        )
+        quotaCoordinators[dataRoot.url] = coordinator
+        return coordinator
+    }
+
+    public func quotas(
+        _ request: AgentProviderQuotaRequest,
+        dataRoot: ApelinDataRoot,
+    ) async -> AgentProviderQuotaResponse {
+        let stored = await Set(store.providerIds())
+        var targets: [(provider: AgentProvider, accountID: String)] = []
+        if let single = request.provider {
+            if let requestedAccount = request.accountID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !requestedAccount.isEmpty
+            {
+                let resolved = AccountIDs.resolved(requestedAccount, for: single)
+                if AccountIDs.belongs(resolved, to: single), stored.contains(resolved) {
+                    targets = [(single, resolved)]
+                }
+            } else {
+                targets = Self.accountIDs(of: single, stored: stored).map { (single, $0) }
+            }
+        } else {
+            for listedProvider in AgentProvider.signInOrder {
+                for provider in Self.listed(listedProvider, stored: stored) {
+                    targets += Self.accountIDs(of: provider, stored: stored).map { (provider, $0) }
+                }
+            }
+        }
+
+        var descriptors: [QuotaAccountDescriptor] = []
+        for target in targets {
+            let provider = target.provider
+            let accountID = target.accountID
+            guard var credentials = try? await store.credentials(for: accountID) else { continue }
+            let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials)
+            if request.mode != .cachedOnly, !usesAPIKey {
+                credentials = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials)
+            }
+            descriptors.append(QuotaAccountDescriptor(
+                provider: provider,
+                storeID: accountID,
+                accountLabel: Self.accountLabel(provider, credentials),
+                credentials: credentials,
+                usesAPIKey: usesAPIKey,
+            ))
+        }
+
+        let coordinator = quotaCoordinator(for: dataRoot)
+        let snapshots = await coordinator.snapshots(
+            for: descriptors,
+            mode: request.mode,
+            foreground: request.foreground,
+            force: request.force,
+        )
+        return AgentProviderQuotaResponse(quotas: snapshots)
+    }
+
+    private func refreshedCredentials(
+        for provider: AgentProvider,
+        accountID: String,
+        credentials: OAuthCredentials,
+        force: Bool = false,
+    ) async -> OAuthCredentials {
+        guard !credentials.refresh.isEmpty, force || credentials.isExpired else {
+            return credentials
+        }
+        let refreshers: [any OAuthProvider] = if let site = KimiSite.site(id: provider.storeID) {
+            OAuthSubscriptions.refresher(
+                providerId: site.id,
+                kimiIdentity: KimiIdentity.identity(recordedIn: credentials),
+            ).map { [$0] } ?? []
+        } else {
+            KimiIdentity.refreshers(for: provider.storeID)
+        }
+        let manager = OAuthManager(
+            source: store,
+            providers: Self.scoped(refreshers, accountID: accountID, provider: provider),
+        )
+        var updated = credentials
+        if force {
+            guard (try? await manager.reportRejected(credentials.access, for: accountID)) == true,
+                  let renewed = try? await manager.credentials(for: accountID)
+            else { return credentials }
+            updated = renewed
+        } else if let freshAccess = try? await manager.apiKey(for: accountID), !freshAccess.isEmpty {
+            updated = (try? await manager.credentials(for: accountID)) ?? credentials
+            updated.access = freshAccess
+        } else {
+            return credentials
+        }
+        try? await store.store(updated, for: accountID)
+        return updated
     }
 
     /// A typed key's endpoint host — the one it was given, else its form's
     /// default — which tells two keys apart and is no secret. A
     /// subscription carries no account name kwwk keeps, and a key a browser
     /// sign-in minted (OpenRouter's, Z.ai's) names no endpoint.
+    /// The provider's refreshers, answering under the account's own store id
+    /// when it is not the provider's first, so a second sign-in of one
+    /// provider refreshes through its flow and keeps its own credential
+    /// (owner, 2026-11-28).
+    static func scoped(
+        _ refreshers: [any OAuthProvider],
+        accountID: String,
+        provider: AgentProvider,
+    ) -> [any OAuthProvider] {
+        guard accountID != provider.storeID else { return refreshers }
+        return refreshers.map { AccountRefresher(base: $0, id: accountID) }
+    }
+
     static func accountLabel(_ provider: AgentProvider, _ credentials: OAuthCredentials) -> String? {
+        if provider == .antigravity, let email = AntigravityOAuth.email(credentials) {
+            return email
+        }
         if case let .string(base)? = credentials.extras[AgentSignInField.baseURL.rawValue] {
             return URLComponents(string: base)?.host
         }
@@ -241,7 +469,12 @@ public actor AccountDesk {
     /// Accepts the task and starts the flow; its events and final `state`
     /// follow the reply. A method the provider does not offer is refused
     /// before anything starts, and the sign-in still running goes on.
-    public func start(_ request: AgentSignInRequest, taskID: TaskID, reporter: SignInReporter) async throws {
+    public func start(
+        _ request: AgentSignInRequest,
+        taskID: TaskID,
+        dataRoot: ApelinDataRoot? = nil,
+        reporter: SignInReporter,
+    ) async throws {
         let method = request.method ?? request.provider.signInMethod
         guard request.provider.signInMethods.contains(method) else {
             throw ApelinError(
@@ -249,11 +482,18 @@ public actor AccountDesk {
                 "\(request.provider.rawValue) does not support \(method.rawValue) sign-in. Choose another method.",
             )
         }
+        let accountID = AccountIDs.resolved(request.accountID, for: request.provider)
+        guard AccountIDs.belongs(accountID, to: request.provider) else {
+            throw ApelinError(
+                .badRequest,
+                "\(accountID) is not an account of \(request.provider.rawValue).",
+            )
+        }
         await stopRunning()
-        let run = SignInRun(taskID: taskID, provider: request.provider, method: method)
+        let run = SignInRun(taskID: taskID, provider: request.provider, accountID: accountID, method: method)
         running = run
         run.work = Task { [weak self] in
-            await self?.perform(run, reporter: reporter)
+            await self?.perform(run, dataRoot: dataRoot, reporter: reporter)
         }
     }
 
@@ -322,11 +562,105 @@ public actor AccountDesk {
         }
     }
 
-    public func models(for provider: AgentProvider) async throws -> AgentModelListResponse {
-        guard let credentials = try await store.credentials(for: provider.storeID) else {
+    /// The models the provider lists and, for an API-key account, the
+    /// limits each of them and of `limitsFor` has when the user sets none.
+    public func models(
+        for provider: AgentProvider,
+        accountID: String? = nil,
+        limitsFor asked: [String] = [],
+        dataRoot: ApelinDataRoot? = nil,
+    ) async throws -> AgentModelListResponse {
+        let accountID = AccountIDs.resolved(accountID, for: provider)
+        guard var credentials = try await store.credentials(for: accountID) else {
             throw ApelinError(.notFound, "Sign in to the provider first.")
         }
-        return try await AgentModelListResponse(models: ProviderModels.fetch(provider, credentials: credentials))
+        let usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials)
+        if !usesAPIKey {
+            credentials = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials)
+        }
+        if provider == .antigravity,
+           let meta = await AntigravityLiveDiscovery.loadCodeAssist(access: credentials.access)
+        {
+            var changed = false
+            if let projectId = meta.projectId, !projectId.isEmpty, AntigravityOAuth.projectId(credentials) != projectId {
+                credentials.extras["projectId"] = .string(projectId)
+                changed = true
+            }
+            if let tier = meta.tier, !tier.isEmpty, AntigravityOAuth.tier(credentials) != tier {
+                credentials.extras["tier"] = .string(tier)
+                changed = true
+            }
+            if let paidTier = meta.paidTier, !paidTier.isEmpty, AntigravityOAuth.paidTier(credentials) != paidTier {
+                credentials.extras["paidTier"] = .string(paidTier)
+                changed = true
+            }
+            if changed {
+                try? await store.store(credentials, for: accountID)
+            }
+        }
+        let models: [String]
+        do {
+            models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: credentials, dataRoot: dataRoot)
+        } catch let error as ProviderLiveDiscovery.DiscoveryError where error.status == 401 && !credentials.refresh.isEmpty {
+            let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
+            do {
+                models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: renewed, dataRoot: dataRoot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as ApelinError {
+                throw error
+            } catch let error as ProviderLiveDiscovery.DiscoveryError {
+                Self.log.notice("model fetch retry failed for \(accountID, privacy: .public): status=\(error.status ?? 0, privacy: .public)")
+                let suffix = error.status.map { " (HTTP \($0))" } ?? ""
+                throw ApelinError(.unavailable, "Unable to fetch models\(suffix). You can retry or add a model ID manually.")
+            } catch {
+                throw ApelinError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+            }
+        } catch let error as AntigravityLiveDiscovery.DiscoveryError where error.status == 401 && !credentials.refresh.isEmpty {
+            let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
+            do {
+                models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: renewed, dataRoot: dataRoot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as ApelinError {
+                throw error
+            } catch {
+                throw ApelinError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+            }
+        } catch let error as AntigravityOAuth.CodeAssistError where error.status == 401 && !credentials.refresh.isEmpty {
+            let renewed = await refreshedCredentials(for: provider, accountID: accountID, credentials: credentials, force: true)
+            do {
+                models = try await ProviderModels.fetch(provider, storeID: accountID, credentials: renewed, dataRoot: dataRoot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as ApelinError {
+                throw error
+            } catch {
+                throw ApelinError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as ApelinError {
+            throw error
+        } catch let error as ProviderLiveDiscovery.DiscoveryError {
+            Self.log.notice("model fetch failed for \(accountID, privacy: .public): status=\(error.status ?? 0, privacy: .public)")
+            let suffix = error.status.map { " (HTTP \($0))" } ?? ""
+            throw ApelinError(.unavailable, "Unable to fetch models\(suffix). You can retry or add a model ID manually.")
+        } catch {
+            Self.log.notice("model fetch failed for \(accountID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw ApelinError(.unavailable, "Unable to fetch models. You can retry or add a model ID manually.")
+        }
+        guard usesAPIKey else {
+            return AgentModelListResponse(models: models)
+        }
+        let limits = await ProviderModels.automaticLimits(
+            provider,
+            storeID: accountID,
+            credentials: credentials,
+            models: models + asked.prefix(AgentModelListRequest.maximumLimitsAsked),
+            dataRoot: dataRoot,
+        )
+        return AgentModelListResponse(models: models, limits: limits)
     }
 
     public func activateModels(
@@ -337,7 +671,8 @@ public actor AccountDesk {
         guard !request.models.isEmpty, request.models.count <= 64,
               request.models.allSatisfy({ !$0.isEmpty && $0.count <= 256 && !$0.contains(where: \.isNewline) })
         else { throw ApelinError(.badRequest, "Select between 1 and 64 valid model IDs.") }
-        guard let credentials = try await store.credentials(for: request.provider.storeID) else {
+        let accountID = AccountIDs.resolved(request.accountID, for: request.provider)
+        guard let credentials = try await store.credentials(for: accountID) else {
             throw ApelinError(.notFound, "Sign in to the provider first.")
         }
         let usesAPIKey = ProviderModels.usesAPIKey(request.provider, credentials: credentials)
@@ -345,7 +680,7 @@ public actor AccountDesk {
             throw ApelinError(.badRequest, "This OAuth provider does not require model verification.")
         }
         await stopRunning()
-        let run = SignInRun(taskID: taskID, provider: request.provider, method: .apiKey)
+        let run = SignInRun(taskID: taskID, provider: request.provider, accountID: accountID, method: .apiKey)
         running = run
         run.work = Task { [weak self, verifyKey] in
             var currentModel = ""
@@ -356,7 +691,12 @@ public actor AccountDesk {
                     if usesAPIKey {
                         try await verifyKey(request.provider, credentials, model)
                     } else {
-                        try await KWWKSignIn.enableCopilotModels(credentials, models: [model])
+                        let fresh = await self?.refreshedCredentials(
+                            for: request.provider,
+                            accountID: accountID,
+                            credentials: credentials,
+                        ) ?? credentials
+                        try await KWWKSignIn.enableCopilotModels(fresh, models: [model])
                     }
                     try Task.checkCancellation()
                     reporter.emit(taskID, "modelVerified", .object(["model": .string(model)]))
@@ -463,16 +803,16 @@ public actor AccountDesk {
     /// What kwwk's login gets beside its callbacks: for Kimi, either site,
     /// the device id that site's stored sign-in recorded, so signing in
     /// again keeps the device Kimi knows (`KimiIdentity`).
-    private func options(for provider: AgentProvider) async -> SignInOptions {
-        guard provider == .kimiCoding || provider == .kimiCodingGlobal else { return SignInOptions() }
-        let previous = try? await store.credentials(for: provider.storeID)
+    private func options(for run: SignInRun) async -> SignInOptions {
+        guard run.provider == .kimiCoding || run.provider == .kimiCodingGlobal else { return SignInOptions() }
+        let previous = try? await store.credentials(for: run.accountID)
         return SignInOptions(kimiIdentity: KimiIdentity.identity(recordedIn: previous))
     }
 
-    private func perform(_ run: SignInRun, reporter: SignInReporter) async {
+    private func perform(_ run: SignInRun, dataRoot: ApelinDataRoot? = nil, reporter: SignInReporter) async {
         let taskID = run.taskID
         do {
-            let options = await options(for: run.provider)
+            let options = await options(for: run)
             // Not named `credentials`: Swift 6.2 reads the call in the closure
             // as the variable it initialises.
             var signedIn = try await Self.withDeadline(timeoutSeconds) { [self] in
@@ -483,10 +823,25 @@ public actor AccountDesk {
             }
             try Task.checkCancellation()
             do {
-                try await store.store(signedIn, for: run.provider.storeID)
+                try await store.store(signedIn, for: run.accountID)
             } catch {
                 // A store error names a status, never the secret.
                 throw ApelinError(.internal, "Unable to save your sign-in: \(error.localizedDescription). Try again.")
+            }
+            if !(store is DeliveredCredentialSource), !ProviderModels.usesAPIKey(run.provider, credentials: signedIn) {
+                let freshCredentials = await refreshedCredentials(
+                    for: run.provider,
+                    accountID: run.accountID,
+                    credentials: signedIn,
+                )
+                _ = try? await Self.withDeadline(5) {
+                    try await ProviderModels.fetch(
+                        run.provider,
+                        storeID: run.accountID,
+                        credentials: freshCredentials,
+                        dataRoot: dataRoot,
+                    )
+                }
             }
             reporter.finish(taskID, .succeeded, "You are signed in.")
         } catch {
@@ -620,6 +975,9 @@ private struct SignInPresenter: OAuthBrowserPresenter {
 final class SignInRun: @unchecked Sendable {
     let taskID: TaskID
     let provider: AgentProvider
+    /// The credential's store id: the provider's own for its first account,
+    /// `provider#2` and up for the ones added after it (owner, 2026-11-28).
+    let accountID: String
     let method: AgentSignInMethod
     var work: Task<Void, Never>?
 
@@ -630,9 +988,10 @@ final class SignInRun: @unchecked Sendable {
     @objc private dynamic var deviceCode = false
     private var listener: PasteableLoopback?
 
-    init(taskID: TaskID, provider: AgentProvider, method: AgentSignInMethod) {
+    init(taskID: TaskID, provider: AgentProvider, accountID: String, method: AgentSignInMethod) {
         self.taskID = taskID
         self.provider = provider
+        self.accountID = accountID
         self.method = method
     }
 

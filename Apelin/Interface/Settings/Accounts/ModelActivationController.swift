@@ -12,21 +12,48 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     @objc private dynamic var hidden: Set<String>
     private var loader: Task<Void, Never>?
     @objc private dynamic var saving = false
+    /// Shown where the fetch button was while the provider is being asked
+    /// (owner, 2026-11-28): a page that looks frozen reads as broken.
+    private let fetchSpinner = UIActivityIndicatorView(style: .medium)
+    private var fetchItem: UIBarButtonItem?
     private var verification: TaskHandle?
     private let search = UISearchController(searchResultsController: nil)
 
     init(account: AgentAccount) {
         self.account = account
         let available = account.models ?? []
-        let enabled = EnabledModels.ids(for: account.provider)
-        custom = Set(EnabledModels.customIDs(for: account.provider))
-        hidden = account.isAPIKeyAccount ? EnabledModels.hiddenIDs(for: account.provider) : []
-        selected = account.isAPIKeyAccount ? enabled.subtracting(hidden) : enabled.intersection(available)
-        models = account.isAPIKeyAccount
-            ? Array(Set(available).union(custom).union(selected).subtracting(hidden)).sorted()
-            : available
+        let enabled = EnabledModels.ids(for: account.provider, storeID: account.storeID)
+        custom = Set(EnabledModels.customIDs(for: account.provider, storeID: account.storeID))
+        hidden = EnabledModels.hiddenIDs(for: account.provider, storeID: account.storeID)
+        selected = enabled.subtracting(hidden)
+        models = Self.mergedModels(
+            listed: available,
+            custom: custom,
+            selected: selected,
+            hidden: hidden,
+            sortListed: account.isAPIKeyAccount,
+        )
         shown = models
         super.init(style: .insetGrouped)
+    }
+
+    private static func mergedModels(
+        listed: [String],
+        custom: Set<String>,
+        selected: Set<String>,
+        hidden: Set<String>,
+        sortListed: Bool,
+    ) -> [String] {
+        let base = sortListed ? Array(Set(listed)).sorted() : listed
+        var seen: Set<String> = []
+        var merged: [String] = []
+        for id in base where !hidden.contains(id) && seen.insert(id).inserted {
+            merged.append(id)
+        }
+        for id in custom.union(selected).subtracting(hidden).sorted() where seen.insert(id).inserted {
+            merged.append(id)
+        }
+        return merged
     }
 
     @available(*, unavailable)
@@ -48,16 +75,21 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
             primaryAction: UIAction { [weak self] _ in self?.save() },
             menu: menu,
         )
-        if usesAPIKey {
-            let add = UIBarButtonItem(
-                image: UIImage(systemName: "plus"),
-                primaryAction: UIAction { [weak self] _ in self?.addCustomModel() },
-            )
-            add.accessibilityLabel = String(localized: "Add Custom Model")
-            navigationItem.rightBarButtonItems = [save, add]
-        } else {
-            navigationItem.rightBarButtonItem = save
-        }
+        // The provider's own list, asked for on arrival and again from here
+        // (owner, 2026-11-28): what the account already knows is drawn until
+        // the provider answers, and stays when it cannot.
+        let fetch = UIBarButtonItem(
+            image: UIImage(systemName: "arrow.clockwise"),
+            primaryAction: UIAction { [weak self] _ in self?.fetchModels() },
+        )
+        fetch.accessibilityLabel = String(localized: "Refresh Models")
+        fetchItem = fetch
+        let add = UIBarButtonItem(
+            image: UIImage(systemName: "plus"),
+            primaryAction: UIAction { [weak self] _ in self?.addCustomModel() },
+        )
+        add.accessibilityLabel = String(localized: "Add Custom Model")
+        navigationItem.rightBarButtonItems = [save, add, fetch]
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
         search.searchBar.placeholder = String(localized: "Search Models")
@@ -81,9 +113,11 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     }
 
     @objc private dynamic func updateRows() {
-        dataSource.headerTitle = { [weak self] _ in self.map { $0.account.account ?? $0.account.provider.displayName } }
+        dataSource.headerTitle = { [weak self] _ in
+            self.map { AccountNames.groupTitle(for: $0.account, among: [$0.account]) }
+        }
         dataSource.footerTitle = { _ in String(localized: "Choose the models to show in the chat model picker. You can change this later in Model Providers.") }
-        dataSource.allowsEditing = usesAPIKey
+        dataSource.allowsEditing = true
         dataSource.update([(0, shown.map { ModelRow(id: $0, selected: selected.contains($0)) })], reconfigure: true)
     }
 
@@ -93,25 +127,80 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard usesAPIKey, loader == nil else { return }
+        guard loader == nil else { return }
+        fetchModels()
+    }
+
+    /// The provider's model list for this account, merged with the models the
+    /// reader added and the ones already enabled: a provider that cannot
+    /// answer leaves the list as it was, which is where the defaults show.
+    @objc private dynamic func fetchModels() {
+        loader?.cancel()
         dataSource.beginLoad()
+        navigationItem.prompt = nil
+        showFetching(true)
         loader = Task { [weak self] in
             guard let self else { return }
+            guard let self else { return }
+            defer { showFetching(false) }
             do {
-                let fetched = try await ProviderProgress.run(title: "Fetching Models", from: self) {
-                    try await ApelinService.app.agentModelList(provider: self.account.provider).models
+                let fetched = try await ApelinService.app.agentModelList(
+                    provider: account.provider,
+                    accountID: account.storeID,
+                ).models
+                guard !Task.isCancelled else { return }
+                guard !fetched.isEmpty else {
+                    navigationItem.prompt = String(localized: "Unable to Fetch Models")
+                    updateSearchResults(for: search)
+                    return
                 }
-                models = Array(Set(fetched).union(custom).union(selected).subtracting(hidden)).sorted()
+                models = Self.mergedModels(
+                    listed: fetched,
+                    custom: custom,
+                    selected: selected,
+                    hidden: hidden,
+                    sortListed: usesAPIKey,
+                )
                 updateSearchResults(for: search)
             } catch {
-                presentNotice(title: "Unable to Fetch Models", message: error.readableMessage)
+                guard !Task.isCancelled else { return }
+                let detail = error.readableMessage
+                if let range = detail.range(of: #"HTTP \d{3}"#, options: .regularExpression) {
+                    navigationItem.prompt = String(localized: "Unable to Fetch Models") + " · " + detail[range]
+                } else {
+                    navigationItem.prompt = String(localized: "Unable to Fetch Models")
+                }
+                updateSearchResults(for: search)
             }
         }
     }
 
+    /// The spinner stands where the fetch button was, in the same place in
+    /// the bar, so the page says it is working and nothing else moves.
+    private func showFetching(_ fetching: Bool) {
+        guard let fetchItem, var items = navigationItem.rightBarButtonItems else { return }
+        if fetching {
+            fetchSpinner.startAnimating()
+            let spinning = UIBarButtonItem(customView: fetchSpinner)
+            items = items.map { item -> UIBarButtonItem in
+                item === fetchItem ? spinning : item
+            }
+        } else {
+            fetchSpinner.stopAnimating()
+            items = items.map { item -> UIBarButtonItem in
+                item.customView === fetchSpinner ? fetchItem : item
+            }
+        }
+        navigationItem.rightBarButtonItems = items
+    }
+
     @objc dynamic func updateSearchResults(for searchController: UISearchController) {
         let query = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        shown = models.filter { query.isEmpty || $0.localizedStandardContains(query) }
+        shown = models.filter {
+            query.isEmpty
+                || $0.localizedStandardContains(query)
+                || account.displayName(for: $0).localizedStandardContains(query)
+        }
         updateRows()
     }
 
@@ -146,7 +235,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         _: UITableView,
         trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath,
     ) -> UISwipeActionsConfiguration? {
-        guard usesAPIKey, !saving, let model = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        guard !saving, let model = dataSource.itemIdentifier(for: indexPath) else { return nil }
         let delete = UIContextualAction(
             style: .destructive,
             title: String(localized: "Delete"),
@@ -183,7 +272,15 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
             }
             custom.insert(id)
             hidden.remove(id)
-            models = Array(Set(models + [id])).sorted()
+            if !models.contains(id) {
+                models = Self.mergedModels(
+                    listed: models,
+                    custom: custom,
+                    selected: selected,
+                    hidden: hidden,
+                    sortListed: usesAPIKey,
+                )
+            }
             selected.insert(id)
             updateSearchResults(for: search)
         }
@@ -221,6 +318,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
                 ) {
                     let handle = try await ApelinService.app.agentModelActivate(
                         provider: self.account.provider,
+                        accountID: self.account.storeID,
                         models: self.selected.sorted(),
                     )
                     self.verification = handle
@@ -257,7 +355,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     }
 
     @objc private dynamic func finishSaving() {
-        EnabledModels.save(selected, custom: custom, hidden: hidden, for: account.provider)
+        EnabledModels.save(selected, custom: custom, hidden: hidden, for: account.provider, storeID: account.storeID)
         dismiss(animated: true)
     }
 }

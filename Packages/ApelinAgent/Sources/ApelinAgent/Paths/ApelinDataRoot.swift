@@ -52,10 +52,44 @@ public struct ApelinDataRoot: Sendable, Hashable {
         url.appendingPathComponent("Temporary")
     }
 
+    /// `Quota/`: sanitized provider quota snapshots and relay probe metadata.
+    public var quota: URL {
+        url.appendingPathComponent("Quota", isDirectory: true)
+    }
+
     /// `ModelData/models.json`: the model data the app updates and the agent
     /// reads.
     public var modelDataFile: URL {
         ModelDataSnapshot.url(in: url)
+    }
+
+    /// `ModelData/antigravity-<storeID>.json`: the live model list fetched for
+    /// one Antigravity account, shared between `credential-import` and chat
+    /// sessions without storing any credential.
+    public func antigravityModelsFile(for storeID: String) -> URL {
+        let safe = sanitizedStoreComponent(storeID, fallback: "antigravity")
+        return url
+            .appendingPathComponent("ModelData", isDirectory: true)
+            .appendingPathComponent("antigravity-\(safe).json")
+    }
+
+    /// `ModelData/provider-<storeID>.json`: the live model list fetched for
+    /// one provider account, shared between `credential-import` and chat
+    /// sessions without storing any credential.
+    public func providerModelsFile(for storeID: String) -> URL {
+        let safe = sanitizedStoreComponent(storeID, fallback: "provider")
+        return url
+            .appendingPathComponent("ModelData", isDirectory: true)
+            .appendingPathComponent("provider-\(safe).json")
+    }
+
+    private func sanitizedStoreComponent(_ storeID: String, fallback: String) -> String {
+        let safe = String(storeID.map { character in
+            character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == "_" || character == "#")
+                ? character
+                : "_"
+        })
+        return safe.isEmpty ? fallback : safe
     }
 
     public func project(named name: ProjectName) -> URL {
@@ -115,7 +149,7 @@ public struct ProjectIdentity: Sendable, Hashable, Codable {
     }
 
     /// Whether this is General Chat's scratch workspace, which belongs to no project.
-    var isTemporary: Bool {
+    public var isTemporary: Bool {
         id.hasPrefix(Self.temporaryIDPrefix)
     }
 }

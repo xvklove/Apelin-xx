@@ -62,11 +62,22 @@ public struct AgentModelTestRequest: OperationRequest {
     public static let operation = AppOperation.agentModelTest
 
     public var provider: AgentProvider
+    /// The account whose key is tried; nil is the provider's first.
+    public var accountID: String?
     public var model: String
+    /// Device parameter overrides (`wireAPI`, `reasoningEfforts`, `followsCatalog`, etc.).
+    public var modelParameters: AgentModelParameters?
 
-    public init(provider: AgentProvider, model: String) {
+    public init(
+        provider: AgentProvider,
+        accountID: String? = nil,
+        model: String,
+        modelParameters: AgentModelParameters? = nil,
+    ) {
         self.provider = provider
+        self.accountID = accountID
         self.model = model
+        self.modelParameters = modelParameters
     }
 }
 

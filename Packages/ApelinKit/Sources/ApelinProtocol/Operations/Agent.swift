@@ -226,10 +226,14 @@ extension AgentProvider: CaseIterable {}
 public struct AgentModelSelection: Codable, Sendable, Equatable, Hashable {
     public var provider: AgentProvider
     public var model: String
+    /// The account (`AgentAccountID`) the provider is read through; nil is
+    /// the provider's first.
+    public var accountID: String?
 
-    public init(provider: AgentProvider, model: String) {
+    public init(provider: AgentProvider, model: String, accountID: String? = nil) {
         self.provider = provider
         self.model = model
+        self.accountID = accountID
     }
 }
 
@@ -294,6 +298,16 @@ public struct AgentModelParameters: Codable, Sendable, Equatable, Hashable {
     /// endpoint that refuses a figure it does not honour, and leaves the model
     /// with nothing its entry says.
     public var followsCatalog: Bool?
+    /// Explicit reasoning levels offered for this model. Absent or empty leaves
+    /// what the catalog or live provider says.
+    public var reasoningEfforts: [AgentReasoningEffort]?
+    /// Explicit service tiers offered for this model (`priority`, `ultrafast`).
+    /// Absent leaves what the catalog or live provider says.
+    public var serviceTiers: [AgentServiceTier]?
+    /// Explicit wire API (`openai-responses`, `openai-completions`,
+    /// `anthropic-messages`) for multi-protocol providers such as Copilot or
+    /// custom OpenAI-compatible endpoints. Absent leaves the resolved default.
+    public var wireAPI: String?
 
     public init(
         contextWindow: Int? = nil,
@@ -301,18 +315,27 @@ public struct AgentModelParameters: Codable, Sendable, Equatable, Hashable {
         acceptsImages: Bool? = nil,
         reasoning: Bool? = nil,
         followsCatalog: Bool? = nil,
+        reasoningEfforts: [AgentReasoningEffort]? = nil,
+        serviceTiers: [AgentServiceTier]? = nil,
+        wireAPI: String? = nil,
     ) {
         self.contextWindow = contextWindow
         self.maxTokens = maxTokens
         self.acceptsImages = acceptsImages
         self.reasoning = reasoning
         self.followsCatalog = followsCatalog
+        self.reasoningEfforts = reasoningEfforts
+        self.serviceTiers = serviceTiers
+        self.wireAPI = wireAPI
     }
 
     /// Whether anything here overrides the model's own record.
     public var hasAnythingToSay: Bool {
         contextWindow != nil || maxTokens != nil || acceptsImages != nil
             || reasoning != nil || followsCatalog != nil
+            || (reasoningEfforts?.isEmpty == false)
+            || serviceTiers != nil
+            || (wireAPI?.isEmpty == false)
     }
 }
 
@@ -337,8 +360,12 @@ public struct AgentModelCapabilities: Codable, Sendable, Equatable, Hashable {
     /// The catalog it came from: a provider key of the one kwwk bundles
     /// (`deepseek`), or `models.dev`'s (`anthropic`).
     public var catalogProvider: String?
-    /// `models.dev` or `catalog`: which copy the entry was read from.
+    /// `models.dev`, `catalog`, `live`, or `family:<siblingID>`: which copy
+    /// the entry was read from.
     public var source: String?
+    /// The wire API the model routes through (`openai-responses`,
+    /// `openai-completions`, `anthropic-messages`, `chatgpt-codex`, ...).
+    public var wireAPI: String?
 
     public init(
         contextWindow: Int? = nil,
@@ -349,6 +376,7 @@ public struct AgentModelCapabilities: Codable, Sendable, Equatable, Hashable {
         catalogTitle: String? = nil,
         catalogProvider: String? = nil,
         source: String? = nil,
+        wireAPI: String? = nil,
     ) {
         self.contextWindow = contextWindow
         self.maxTokens = maxTokens
@@ -358,6 +386,7 @@ public struct AgentModelCapabilities: Codable, Sendable, Equatable, Hashable {
         self.catalogTitle = catalogTitle
         self.catalogProvider = catalogProvider
         self.source = source
+        self.wireAPI = wireAPI
     }
 }
 
@@ -382,6 +411,9 @@ public struct AgentOpenRequest: OperationRequest {
     /// Ask Before Using the Screen (`ScreenConsent`): nil is on. An agent's
     /// open takes its opener's, whatever it sends.
     public var asksBeforeScreen: Bool?
+    /// The account (`AgentAccountID`) the provider is read through; nil is
+    /// the provider's first, as every session opened before this was.
+    public var accountID: String?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
     /// The model's own figures for this choice, as the app's model settings
@@ -440,6 +472,7 @@ public struct AgentOpenRequest: OperationRequest {
         modelDefaults: AgentModelDefaults? = nil,
         approvalMode: ApprovalMode = .confirm,
         asksBeforeScreen: Bool? = nil,
+        accountID: String? = nil,
         reasoningEffort: AgentReasoningEffort? = nil,
         serviceTier: AgentServiceTier? = nil,
         modelParameters: AgentModelParameters? = nil,
@@ -461,6 +494,7 @@ public struct AgentOpenRequest: OperationRequest {
         self.modelDefaults = modelDefaults
         self.approvalMode = approvalMode
         self.asksBeforeScreen = asksBeforeScreen
+        self.accountID = accountID
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
         self.modelParameters = modelParameters
@@ -537,6 +571,10 @@ public struct AgentPromptRequest: OperationRequest {
     /// nil leaves the session's as it is, as a nil `approvalMode` does. The
     /// host drops it from an agent's prompt.
     public var asksBeforeScreen: Bool?
+    /// The account (`AgentAccountID`) the provider is read through; nil keeps
+    /// the session's, as a nil `approvalMode` does, and the host drops it from
+    /// an agent's prompt.
+    public var accountID: String?
     /// What this run is allowed to do, from the composer's pill: `plan` reads
     /// and answers without changing anything, `build` works as the approval
     /// mode allows, `auto` is a build run that stops asking. Not the approval
@@ -584,6 +622,7 @@ public struct AgentPromptRequest: OperationRequest {
         serviceTier: AgentServiceTier? = nil,
         approvalMode: ApprovalMode? = nil,
         asksBeforeScreen: Bool? = nil,
+        accountID: String? = nil,
         runMode: AgentRunMode? = nil,
         promptInjection: String? = nil,
         fromSessionID: String? = nil,
@@ -604,6 +643,7 @@ public struct AgentPromptRequest: OperationRequest {
         self.attachments = attachments
         self.approvalMode = approvalMode
         self.asksBeforeScreen = asksBeforeScreen
+        self.accountID = accountID
         self.runMode = runMode
         self.promptInjection = promptInjection
         self.fromSessionID = fromSessionID
@@ -753,6 +793,9 @@ public struct AgentConfigureRequest: OperationRequest {
     public var sessionID: String
     public var provider: AgentProvider
     public var model: String
+    /// The account (`AgentAccountID`) the provider is read through; nil is
+    /// the provider's first.
+    public var accountID: String?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
     public var modelParameters: AgentModelParameters?
@@ -761,6 +804,7 @@ public struct AgentConfigureRequest: OperationRequest {
         sessionID: String,
         provider: AgentProvider,
         model: String,
+        accountID: String? = nil,
         reasoningEffort: AgentReasoningEffort? = nil,
         serviceTier: AgentServiceTier? = nil,
         modelParameters: AgentModelParameters? = nil,
@@ -768,6 +812,7 @@ public struct AgentConfigureRequest: OperationRequest {
         self.sessionID = sessionID
         self.provider = provider
         self.model = model
+        self.accountID = accountID
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
         self.modelParameters = modelParameters
