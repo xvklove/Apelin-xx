@@ -32,7 +32,8 @@ public extension AgentProvider {
         case .anthropicOAuth, .openAICodex, .cursor, .devin, .kiro, .antigravity, .qoder, .qoderCN, .workBuddy,
              .workBuddyAI, .zai, .zaiCodingCN, .openRouter, .trae, .traeIntl, .raccoon:
             .browser
-        case .anthropic, .openAICompatible, .openAI, .google, .deepSeek, .openCodeGo, .openCodeZen:
+        case .anthropic, .openAICompatible, .openAICompatibleEndpoint, .openAI, .google, .deepSeek, .openCodeGo,
+             .openCodeZen:
             .apiKey
         }
     }
@@ -97,7 +98,7 @@ enum SignInKeyForms {
         ]),
         Form(provider: .openCodeGo, fields: [
             KeyField(field: .apiKey, required: true, placeholder: "oc_sk_…"),
-            KeyField(field: .defaultModel, required: false, placeholder: "glm-5.2"),
+            KeyField(field: .defaultModel, required: false, placeholder: "glm-5.3"),
         ]),
         Form(provider: .openCodeZen, fields: [
             KeyField(field: .apiKey, required: true, placeholder: "oc_sk_…"),
@@ -114,8 +115,9 @@ enum SignInKeyForms {
         ]),
     ]
 
+    /// A further OpenAI-compatible endpoint takes the first one's form.
     static func fields(for provider: AgentProvider) -> [KeyField]? {
-        all.first { $0.provider == provider }?.fields
+        all.first { $0.provider == provider.kind }?.fields
     }
 }
 

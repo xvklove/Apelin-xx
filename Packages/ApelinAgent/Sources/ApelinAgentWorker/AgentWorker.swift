@@ -855,7 +855,7 @@ actor EventRelay {
                 "mode": .string(runMode.rawValue),
                 "reason": .string(reason),
             ]))]
-        case let .error(message):
+        case let .error(message, _):
             return [("error", .object(["message": .string(message)]))]
         case let .finished(reason):
             return [("finished", .object(["reason": .string(reason.rawValue)]))]

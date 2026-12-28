@@ -58,6 +58,7 @@ public enum ProviderRegistration {
         } else {
             try await registerStored(storeId: storeID, manager: manager, modelOverride: modelOverride)
         }
+        guard let resolved = registered else { return nil }
         if let quotaStore {
             if baseStoreID == CredentialProviderID.anthropicOAuth,
                let existing = await APIRegistry.shared.provider(scope: "anthropic", api: resolved.model.api) as? AnthropicProvider
@@ -259,7 +260,7 @@ public enum ProviderRegistration {
         // verification) cannot overwrite an in-flight key.
         let scheme = apiKeyAuthScheme(for: baseStoreID)
         return ResolvedAuth(
-            model: model,
+            model: spoken,
             modelLabel: resolved.modelLabel,
             authResolver: { _, _ in ResolvedProviderAuth(token: credentials.access, scheme: scheme) },
             providerSlots: resolved.providerSlots,

@@ -8,7 +8,9 @@ import UIKit
 /// in Apelin's display order. Signed-in ones first, each with who
 /// it is signed in as under its name and a `…` menu (Edit Configuration or Sign In Again, Sign
 /// Out); then the rest, those signed in to with an account apart from those
-/// that take a typed key. A search field narrows the list by name.
+/// that take a typed key. A search field narrows the list by name. The
+/// OpenAI-compatible login is there once for each endpoint signed in to,
+/// told apart by its host, and once more among the keys to add another.
 final class ModelProvidersController: TableController, UISearchResultsUpdating {
     private enum Group: Hashable {
         case signedIn
@@ -139,7 +141,12 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
         }
         dataSource.footerTitle = { [weak self] section in
             guard let self, section == sections.last?.0, section != .status else { return nil }
-            return String(localized: "Credentials stay in this device’s keychain.")
+            // kwwk signs in and talks to every provider here: its version
+            // is what a report about one needs.
+            guard let kwwk = LinkedPackage.kwwkVersion else {
+                return String(localized: "Credentials stay in this device’s keychain.")
+            }
+            return String(localized: "Credentials stay in this device’s keychain. Currently using kwwk \(kwwk).")
         }
         dataSource.update(sections)
     }
@@ -463,7 +470,7 @@ final class ModelProvidersController: TableController, UISearchResultsUpdating {
                     image: UIImage(systemName: "rectangle.portrait.and.arrow.right"),
                     attributes: .destructive,
                 ) { [weak self] _ in
-                    self?.confirmSignOut(account.provider)
+                    self?.confirmSignOut(account)
                 },
             ]),
         ]

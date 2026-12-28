@@ -88,10 +88,15 @@ public enum ProviderResolutionError: Error, Equatable, LocalizedError {
     /// No credential for this provider; the session waits for the app to
     /// deliver or sign in again. Nothing is read from the environment.
     case missingCredentials(String)
+    /// The sign-in is saved, and could not be exchanged or renewed for a
+    /// session: the request for it failed, in these words and, where it
+    /// can be told, for this reason.
+    case unresolved(message: String, reason: ApelinError.Reason?)
 
     public var errorDescription: String? {
         switch self {
         case let .missingCredentials(id): "No saved sign-in for \(id). Sign in again in Apelin."
+        case let .unresolved(message, _): message
         }
     }
 }
@@ -159,9 +164,14 @@ public enum ProviderResolver {
 
     /// Registers the provider on kwwk's registry from `credentials`, with
     /// the same model capabilities used when verifying the account.
+    /// How long a sign-in's exchange or renewal may take.
+    public static let exchangeWait: Duration = .seconds(20)
+
     public static func resolve(
         _ configuration: ProviderConfiguration,
         credentials: any CredentialSource,
+        network: NetworkPath = .system,
+        wait: Duration = exchangeWait,
         modelParameters: AgentModelParameters? = nil,
         quotaStore: QuotaCacheStore? = nil,
         dataRoot: ApelinDataRoot? = nil,

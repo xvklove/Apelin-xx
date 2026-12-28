@@ -78,7 +78,7 @@ struct ContextNote {
     /// from the output before it by a blank line, since some wires join a
     /// result's blocks.
     static func text(percent: Int) -> String {
-        let tool = AgentToolName.conversationCompact.rawValue
+        let tool = "apelin_conversation_compact"
         let body = """
         The context is \(percent)% full. At a good stopping point, consider calling \(tool) to save space; \
         at \(automaticPercent)% Apelin compacts it automatically.

@@ -134,7 +134,7 @@ public enum AgentConversations {
 /// Links the app opens (`apelin://`), which an agent hands the user beside
 /// a conversation or project it opened or points to.
 public enum ApelinLink {
-    public static let scheme = "apelin"
+    public static let scheme = "apelindev"
 
     /// `apelin://conversation/<session ID>`: that conversation, its project selected.
     public static func conversation(_ sessionID: String) -> String {
@@ -152,7 +152,12 @@ public enum ApelinLink {
 /// (in brackets). Credentials are never part of a request: the agent reads
 /// them from the keychain by that id. The first four are the original
 /// names; a case is never renamed on the wire.
-public enum AgentProvider: String, Codable, Sendable {
+///
+/// On the wire a provider is one string, its case's name. A further
+/// OpenAI-compatible endpoint is `openAICompatible.<number>`, so whatever
+/// is kept by provider (a sign-in, its enabled models, the composer's
+/// model) is kept for each endpoint by itself.
+public enum AgentProvider: Hashable, Sendable {
     /// GitHub Copilot (kwwk's `github-copilot` credential).
     case githubCopilot
     /// Anthropic's Messages API with an API key (`anthropic-api-key`).
@@ -218,9 +223,129 @@ public enum AgentProvider: String, Codable, Sendable {
     /// OpenCode Zen, opencode.ai's pay-as-you-go gateway, with an OpenCode
     /// Console key (`opencode`).
     case openCodeZen
+
+    /// One more OpenAI-compatible endpoint beside the first, with a key,
+    /// base URL and models of its own (`openai-compatible.<number>`). They
+    /// are numbered from 2 as the user adds them (#60: there was one
+    /// endpoint, and adding another replaced it).
+    case openAICompatibleEndpoint(Int)
 }
 
-extension AgentProvider: CaseIterable {}
+extension AgentProvider: RawRepresentable, Codable {
+    /// The numbers a further endpoint takes: the first is `openAICompatible`.
+    public static let endpointNumbers = 2 ... 99
+
+    private static let endpointPrefix = "openAICompatible."
+
+    public var rawValue: String {
+        switch self {
+        case .githubCopilot: "githubCopilot"
+        case .anthropic: "anthropic"
+        case .anthropicOAuth: "anthropicOAuth"
+        case .openAICompatible: "openAICompatible"
+        case .openAICodex: "openAICodex"
+        case .cursor: "cursor"
+        case .devin: "devin"
+        case .kiro: "kiro"
+        case .antigravity: "antigravity"
+        case .qoder: "qoder"
+        case .qoderCN: "qoderCN"
+        case .workBuddy: "workBuddy"
+        case .workBuddyAI: "workBuddyAI"
+        case .trae: "trae"
+        case .traeIntl: "traeIntl"
+        case .raccoon: "raccoon"
+        case .kimiCoding: "kimiCoding"
+        case .kimiCodingGlobal: "kimiCodingGlobal"
+        case .xai: "xai"
+        case .zai: "zai"
+        case .zaiCodingCN: "zaiCodingCN"
+        case .openRouter: "openRouter"
+        case .openAI: "openAI"
+        case .google: "google"
+        case .deepSeek: "deepSeek"
+        case .openCodeGo: "openCodeGo"
+        case .openCodeZen: "openCodeZen"
+        case let .openAICompatibleEndpoint(number): Self.endpointPrefix + String(number)
+        }
+    }
+
+    public init?(rawValue: String) {
+        if let fixed = Self.byName[rawValue] {
+            self = fixed
+            return
+        }
+        // Digits alone, with no sign, space or leading zero: one spelling a number.
+        guard rawValue.hasPrefix(Self.endpointPrefix),
+              let number = Int(rawValue.dropFirst(Self.endpointPrefix.count)),
+              Self.endpointNumbers.contains(number),
+              Self.endpointPrefix + String(number) == rawValue
+        else { return nil }
+        self = .openAICompatibleEndpoint(number)
+    }
+
+    private static let byName = Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, $0) })
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        guard let provider = Self(rawValue: name) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "unknown provider \(name)")
+        }
+        self = provider
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+extension AgentProvider: CaseIterable {
+    /// Every provider there is to sign in to. A further OpenAI-compatible
+    /// endpoint is not one of them: it exists once the user adds it.
+    public static let allCases: [AgentProvider] = [
+        .githubCopilot,
+        .anthropic,
+        .anthropicOAuth,
+        .openAICompatible,
+        .openAICodex,
+        .cursor,
+        .devin,
+        .kiro,
+        .antigravity,
+        .qoder,
+        .qoderCN,
+        .workBuddy,
+        .workBuddyAI,
+        .trae,
+        .traeIntl,
+        .raccoon,
+        .kimiCoding,
+        .kimiCodingGlobal,
+        .xai,
+        .zai,
+        .zaiCodingCN,
+        .openRouter,
+        .openAI,
+        .google,
+        .deepSeek,
+        .openCodeGo,
+        .openCodeZen,
+    ]
+}
+
+public extension AgentProvider {
+    /// The provider whose sign-in form, transport and name this one has:
+    /// itself, and `openAICompatible` for a further endpoint.
+    var kind: AgentProvider {
+        if case .openAICompatibleEndpoint = self {
+            .openAICompatible
+        } else {
+            self
+        }
+    }
+}
 
 /// A provider/model pair used by an auxiliary agent operation.
 public struct AgentModelSelection: Codable, Sendable, Equatable, Hashable {
@@ -411,11 +536,18 @@ public struct AgentOpenRequest: OperationRequest {
     /// Ask Before Using the Screen (`ScreenConsent`): nil is on. An agent's
     /// open takes its opener's, whatever it sends.
     public var asksBeforeScreen: Bool?
+    /// Let the Agent Unlock the Device (`ScreenConsent`): nil is off, and the
+    /// switch is the app's, shown only while Ask Before Using the Screen is
+    /// off. An agent's open takes its opener's.
+    public var allowsUnlock: Bool?
     /// The account (`AgentAccountID`) the provider is read through; nil is
     /// the provider's first, as every session opened before this was.
     public var accountID: String?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
+    /// The model's context window and largest reply as the user set them
+    /// (`AgentModelLimits`); absent, or a field of it, is automatic.
+    public var modelLimits: AgentModelLimits?
     /// The model's own figures for this choice, as the app's model settings
     /// have them: nil leaves what the model's record says.
     public var modelParameters: AgentModelParameters?
@@ -472,9 +604,11 @@ public struct AgentOpenRequest: OperationRequest {
         modelDefaults: AgentModelDefaults? = nil,
         approvalMode: ApprovalMode = .confirm,
         asksBeforeScreen: Bool? = nil,
+        allowsUnlock: Bool? = nil,
         accountID: String? = nil,
         reasoningEffort: AgentReasoningEffort? = nil,
         serviceTier: AgentServiceTier? = nil,
+        modelLimits: AgentModelLimits? = nil,
         modelParameters: AgentModelParameters? = nil,
         promptInjection: String? = nil,
         prompt: String? = nil,
@@ -494,9 +628,11 @@ public struct AgentOpenRequest: OperationRequest {
         self.modelDefaults = modelDefaults
         self.approvalMode = approvalMode
         self.asksBeforeScreen = asksBeforeScreen
+        self.allowsUnlock = allowsUnlock
         self.accountID = accountID
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
+        self.modelLimits = modelLimits
         self.modelParameters = modelParameters
         self.promptInjection = promptInjection
         self.prompt = prompt
@@ -562,6 +698,9 @@ public struct AgentPromptRequest: OperationRequest {
     public var modelDefaults: AgentModelDefaults?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
+    /// The model's limits as the user set them, read with the provider and
+    /// model as effort and tier are; absent is automatic.
+    public var modelLimits: AgentModelLimits?
     /// The model's own figures for this choice, as the app's model settings
     /// have them: nil leaves what the model's record says.
     public var modelParameters: AgentModelParameters?
@@ -571,6 +710,10 @@ public struct AgentPromptRequest: OperationRequest {
     /// nil leaves the session's as it is, as a nil `approvalMode` does. The
     /// host drops it from an agent's prompt.
     public var asksBeforeScreen: Bool?
+    /// Let the Agent Unlock the Device (`ScreenConsent`), as the app has it now;
+    /// nil leaves the session's as it is. The host drops it from an agent's
+    /// prompt.
+    public var allowsUnlock: Bool?
     /// The account (`AgentAccountID`) the provider is read through; nil keeps
     /// the session's, as a nil `approvalMode` does, and the host drops it from
     /// an agent's prompt.
@@ -622,12 +765,14 @@ public struct AgentPromptRequest: OperationRequest {
         serviceTier: AgentServiceTier? = nil,
         approvalMode: ApprovalMode? = nil,
         asksBeforeScreen: Bool? = nil,
+        allowsUnlock: Bool? = nil,
         accountID: String? = nil,
         runMode: AgentRunMode? = nil,
         promptInjection: String? = nil,
         fromSessionID: String? = nil,
         source: String? = nil,
         delivery: AgentMessageDelivery? = nil,
+        modelLimits: AgentModelLimits? = nil,
         modelParameters: AgentModelParameters? = nil,
         reports: [AgentTurnReport]? = nil,
     ) {
@@ -639,10 +784,12 @@ public struct AgentPromptRequest: OperationRequest {
         self.modelDefaults = modelDefaults
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
+        self.modelLimits = modelLimits
         self.modelParameters = modelParameters
         self.attachments = attachments
         self.approvalMode = approvalMode
         self.asksBeforeScreen = asksBeforeScreen
+        self.allowsUnlock = allowsUnlock
         self.accountID = accountID
         self.runMode = runMode
         self.promptInjection = promptInjection
@@ -851,6 +998,11 @@ public struct AgentApproveRequest: OperationRequest {
     /// The reader's answer, with `approve`, to a request whose
     /// `detail.question` asked one (`AgentQuestion`); absent for any other.
     public var answer: AgentQuestionAnswer?
+    /// What the reader added to their answer, when the card offered a field
+    /// for it (a run mode switch does). With approve it is a word about the
+    /// run that is starting; a denial carries its reason in the decision
+    /// itself, which is what the model reads.
+    public var note: String?
 
     public init(
         sessionID: String,
@@ -859,6 +1011,7 @@ public struct AgentApproveRequest: OperationRequest {
         scope: ApprovalScope? = nil,
         ownerVerified: Bool? = nil,
         answer: AgentQuestionAnswer? = nil,
+        note: String? = nil,
     ) {
         self.sessionID = sessionID
         self.approvalID = approvalID
@@ -866,6 +1019,7 @@ public struct AgentApproveRequest: OperationRequest {
         self.scope = scope
         self.ownerVerified = ownerVerified
         self.answer = answer
+        self.note = note
     }
 }
 
@@ -968,6 +1122,7 @@ public extension ApelinService {
         scope: ApprovalScope? = nil,
         ownerVerified: Bool? = nil,
         answer: AgentQuestionAnswer? = nil,
+        note: String? = nil,
     ) async throws {
         _ = try await send(AgentApproveRequest(
             sessionID: sessionID,
@@ -976,6 +1131,7 @@ public extension ApelinService {
             scope: scope,
             ownerVerified: ownerVerified,
             answer: answer,
+            note: note,
         ))
     }
 

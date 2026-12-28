@@ -19,6 +19,7 @@ final class ModelParametersController: TableController {
 
     init(account: AgentAccount) {
         self.account = account
+        capabilities = account.capabilities ?? [:]
         reasoningEfforts = account.reasoningEfforts ?? [:]
         serviceTiers = account.serviceTiers ?? [:]
         let enabled = EnabledModels.ids(for: account.provider, storeID: account.storeID)
@@ -87,7 +88,7 @@ final class ModelParametersController: TableController {
         let values = self.map {
             ModelParameters.values(for: $0.account.provider, storeID: $0.account.storeID, model: model)
         }
-        let catalog = self?.account.capabilities?[model]
+        let catalog = self?.capabilities[model]
         // The figure a conversation is read against: the user's when set, and
         // the catalog entry's otherwise.
         let window = values?.contextWindow ?? catalog?.contextWindow
@@ -112,6 +113,7 @@ final class ModelParametersController: TableController {
             String(localized: "A figure set here is the one your conversations read this model against, in place of what the catalog and the provider report.")
         }
         dataSource.update([(0, models)])
+        loadCapabilities()
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -122,7 +124,7 @@ final class ModelParametersController: TableController {
                 model: model,
                 provider: account.provider,
                 storeID: account.storeID,
-                catalog: account.capabilities?[model],
+                catalog: capabilities[model],
                 catalogEfforts: reasoningEfforts[model] ?? [],
                 catalogTiers: serviceTiers[model] ?? [],
                 onSave: { [weak self] in self?.dataSource.update([(0, self?.models ?? [])], reconfigure: true) },

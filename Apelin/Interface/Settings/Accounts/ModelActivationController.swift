@@ -65,15 +65,9 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         super.viewDidLoad()
         title = String(localized: "Enable Models")
         navigationItem.largeTitleDisplayMode = .never
-        let menu = usesAPIKey
-            ? UIMenu(children: [UIAction(title: String(localized: "Save Without Verification")) { [weak self] _ in
-                self?.save(verify: false)
-            }])
-            : nil
         let save = UIBarButtonItem(
             title: String(localized: "Save"),
             primaryAction: UIAction { [weak self] _ in self?.save() },
-            menu: menu,
         )
         // The provider's own list, asked for on arrival and again from here
         // (owner, 2026-11-28): what the account already knows is drawn until
@@ -141,7 +135,6 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         showFetching(true)
         loader = Task { [weak self] in
             guard let self else { return }
-            guard let self else { return }
             defer { showFetching(false) }
             do {
                 let fetched = try await ApelinService.app.agentModelList(
@@ -174,6 +167,8 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
             }
         }
     }
+
+    deinit { loader?.cancel() }
 
     /// The spinner stands where the fetch button was, in the same place in
     /// the bar, so the page says it is working and nothing else moves.
@@ -287,10 +282,11 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         present(alert, animated: true)
     }
 
-    @objc private dynamic func save(verify: Bool = true) {
+    @objc private dynamic func save() {
         guard !saving else { return }
-        guard usesAPIKey && verify || account.provider == .githubCopilot,
-              !selected.isEmpty
+        // Only Copilot OAuth needs a provider-side policy opt-in. An API key's
+        // model selection is local, even if its catalog is currently offline.
+        guard !usesAPIKey, account.provider == .githubCopilot, !selected.isEmpty
         else { finishSaving(); return }
         saving = true
         navigationController?.isModalInPresentation = true
@@ -307,8 +303,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
             }
             do {
                 try await ProviderProgress.run(
-                    title: usesAPIKey ? "Verifying Models" : "Enabling Models",
-                    message: "Waiting for a response from each selected model…",
+                    title: "Enabling Models",
                     from: self,
                     cancel: { [weak self] in
                         if let handle = self?.verification {
@@ -348,7 +343,7 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
                 finishSaving()
             } catch {
                 if !(error is CancellationError) {
-                    presentNotice(title: "Unable to Verify Models", message: error.readableMessage)
+                    presentNotice(title: "Unable to Save", message: error.readableMessage)
                 }
             }
         }
