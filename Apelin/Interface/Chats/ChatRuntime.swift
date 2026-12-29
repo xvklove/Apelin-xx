@@ -190,12 +190,16 @@ final class ChatRuntime {
                         records[record.summary.id]?.run = .ended
                         changed(record.summary.id)
                     }
-                } else if records[record.summary.id]?.run != .running
-                            || records[record.summary.id]?.summary.isWorking == false
-                {
-                    // The host says this session is running again — a report it
-                    // delivered started another task — so the row stops saying
-                    // it finished, and its events are read from that task.
+                } else if record.task != session.task {
+                    // A task the host names that this row is not on: a report
+                    // it delivered while the app was away started another run,
+                    // so the row stops saying it finished.
+                    //
+                    // The same task the row already knows is not a run: a
+                    // session a page once opened keeps its worker waiting for a
+                    // prompt, and the host calls that task running without a
+                    // turn going. Taking its existence for a run is what made
+                    // every visited chat look busy, with nothing to stop.
                     records[record.summary.id]?.run = .running
                     records[record.summary.id]?.summary.isWorking = true
                     changed(record.summary.id)
