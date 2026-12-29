@@ -617,7 +617,7 @@ final class ChatRuntime {
         )
     }
 
-    func stop(_ id: UUID, continueQueue: Bool = true) async throws {
+    func stop(_ id: UUID, continueQueue: Bool = false) async throws {
         guard let sessionID = records[id]?.sessionID else { return }
         let continuation = UUID()
         stopContinuations[id] = continuation
