@@ -50,7 +50,6 @@ public extension ChannelHostBackend {
             sessionID: opened.sessionID,
             taskID: opened.task.taskID.rawValue,
             project: target,
-            isThisProject: request.target == nil,
         )
     }
 

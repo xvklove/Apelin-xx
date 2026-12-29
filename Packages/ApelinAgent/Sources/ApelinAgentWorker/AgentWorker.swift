@@ -386,6 +386,9 @@ public enum AgentWorker {
             return .stored(storeID: account, model: model)
         }
         switch provider {
+        case .openAICompatibleEndpoint:
+            guard let model else { throw ApelinError(.badRequest, "name the model for \(provider.rawValue)") }
+            return .stored(storeID: provider.storeID, model: model)
         case .githubCopilot:
             return .githubCopilot(model: model ?? defaultCopilotModel)
         case .anthropic:
@@ -799,6 +802,8 @@ actor EventRelay {
             return [("messageDiscarded", nil)]
         case .reconnecting:
             return [("reconnecting", nil)]
+        case .waitingForNetwork:
+            return [("waitingForNetwork", nil)]
         case .toolCallPreparing:
             return [("toolCallPreparing", nil)]
         case let .textDelta(text):

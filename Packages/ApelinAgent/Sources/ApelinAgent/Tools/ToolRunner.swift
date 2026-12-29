@@ -17,6 +17,11 @@ import KWWKAI
 
 public struct ToolDeniedError: Error, LocalizedError {
     public var message: String
+
+    public init(message: String) {
+        self.message = message
+    }
+
     public var errorDescription: String? {
         message
     }

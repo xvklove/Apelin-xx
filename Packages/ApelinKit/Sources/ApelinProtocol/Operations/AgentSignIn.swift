@@ -248,8 +248,10 @@ public struct AgentModelListRequest: OperationRequest {
 
 public struct AgentModelListResponse: Codable, Sendable {
     public var models: [String]
-    public init(models: [String]) {
+    public var limits: [String: AgentModelLimits]?
+    public init(models: [String], limits: [String: AgentModelLimits]? = nil) {
         self.models = models
+        self.limits = limits
     }
 }
 
