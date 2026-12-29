@@ -12,6 +12,10 @@
 # that silently stops updating is worse than one that says so.
 name: Model Catalog
 
+# The commit step pushes the refreshed catalog to main with the workflow token.
+permissions:
+  contents: write
+
 on:
   schedule:
     # GitHub's cron runs in UTC: 12:00 UTC is 20:00 in Asia/Shanghai.
