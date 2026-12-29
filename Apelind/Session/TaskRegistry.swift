@@ -38,6 +38,10 @@ actor TaskRegistry {
         /// (an install's installation ID, a `TaskResume.Plan`). Nil: it
         /// cannot be resumed.
         var resume: JSONValue?
+        /// The title the session's agent gave its conversation (its `title`
+        /// event), kept beside the record so listing the stored conversations
+        /// reads no log.
+        var title: String? = nil
     }
 
     /// How much of a task's event log is kept. Only a task given a budget (a
@@ -93,6 +97,9 @@ actor TaskRegistry {
     /// until a rewrite succeeds, so a folder that cannot be written does not
     /// let one log grow without bound.
     private var stalled: Set<TaskID> = []
+    /// Finished tasks whose log is still on disk and not in `events`: read
+    /// back the first time something asks for their events.
+    private var unloaded: Set<TaskID> = []
     private var waiters: [TaskID: [UUID: CheckedContinuation<Void, Never>]] = [:]
 
     init(directory: URL) {
@@ -115,6 +122,35 @@ actor TaskRegistry {
             guard let data = try? Data(contentsOf: file),
                   var record = try? decoder.decode(Record.self, from: data)
             else {
+                continue
+            }
+            // A finished task's log stays on disk: a device keeps every task
+            // it ever ran, hundreds of megabytes of events, and reading all
+            // of them back before the host answers anything held its start
+            // for a minute. The log is read the first time something asks
+            // for it (`ensureLoaded`), and `lastEvent` scans the file it
+            // names without reading the whole of it. A task still running is
+            // read now: its log is what says where it was left.
+            if record.state.isTerminal {
+                var moved = false
+                if record.kind == .terminal {
+                    let budget = record.historyBudget ?? Self.terminalHistory
+                    if record.historyBudget == nil {
+                        record.historyBudget = budget
+                        moved = true
+                    }
+                    budgets[record.id] = budget
+                }
+                if record.historyStalled == true {
+                    stalled.insert(record.id)
+                    NSLog("apelind-session: task %@'s log was held at its size", record.id.rawValue)
+                }
+                records[record.id] = record
+                unloaded.insert(record.id)
+                histories[record.id] = HistoryState(base: record.historyFloor?.rawValue ?? 0)
+                if moved {
+                    persist(record.id)
+                }
                 continue
             }
             let read = readEvents(
@@ -208,6 +244,55 @@ actor TaskRegistry {
         return unfinished.sorted { $0.createdAt < $1.createdAt }
     }
 
+    /// Reads a finished task's log back into memory the first time its events
+    /// are asked for, with the repairs `load` makes: the same read, paid by
+    /// the one task a reader opens instead of by every task at every start.
+    private func ensureLoaded(_ id: TaskID) {
+        guard unloaded.remove(id) != nil, let record = records[id] else { return }
+        let read = readEvents(
+            id,
+            allowFloor: record.kind == .terminal,
+            floorHint: record.historyFloor?.rawValue ?? 0,
+        )
+        var replay = read.events
+        let trailing = read.skipped
+        let floor = read.floor
+        var updated = record
+        // The record is not written again for an ordinary event, so its time
+        // is the last event's that read, and only forward.
+        if let last = replay.last, last.time > updated.updatedAt {
+            updated.updatedAt = last.time
+        }
+        // A finished task whose final `state` line no longer reads would
+        // replay with no end: the lines past the last that read keep their
+        // numbers as `unreadable` events, and a closing `state` with the
+        // record's state is written after them.
+        let closed = updated.state.isTerminal && !replay.contains(where: Self.isFinalState)
+        if closed {
+            replay += closingEvents(updated, after: replay, skipped: trailing, floor: floor)
+        }
+        // The event log is the truth about the task's numbering, and about
+        // how much of its head was trimmed.
+        updated.lastSeq = replay.last?.seq ?? .start
+        var moved = closed
+        let keptFrom: EventSeq? = floor > 0 ? EventSeq(floor) : nil
+        if updated.historyFloor != keptFrom {
+            updated.historyFloor = keptFrom
+            moved = true
+        }
+        records[id] = updated
+        events[id] = replay
+        histories[id] = record.kind == .terminal
+            ? Self.history(of: replay, base: floor)
+            : HistoryState(base: floor)
+        if moved {
+            persist(id)
+        }
+        if let budget = budgets[id] {
+            trim(id, budget: budget)
+        }
+    }
+
     /// Ends a task the host could not resume, saying why when it knows.
     func interrupt(_ id: TaskID, message: String = "The background service stopped while this task was running. Start the task again.") {
         finish(id, .interrupted, message: message)
@@ -293,6 +378,10 @@ actor TaskRegistry {
             record.state = state
             moved = true
         }
+        if kind == "title", let text = payload?["text"]?.stringValue, record.title != text {
+            record.title = text
+            moved = true
+        }
         records[id] = record
         // Encoded once: what is written is what the budget is counted in, so
         // the cap is the file's own bytes and not an estimate of them.
@@ -358,6 +447,7 @@ actor TaskRegistry {
         guard record.kind.attachOperation == operation else {
             throw ApelinError(.badRequest, "task \(id) is read with \(record.kind.attachOperation.rawValue)")
         }
+        ensureLoaded(id)
         if pending(id, afterSeq).isEmpty, !record.state.isTerminal, waitMilliseconds > 0 {
             let wait = min(waitMilliseconds, Self.maximumWaitMilliseconds)
             let token = UUID()
@@ -399,12 +489,67 @@ actor TaskRegistry {
     /// The newest event of `kind` whose payload has `field` equal to `value`,
     /// searched over the whole log rather than one attach batch.
     func lastEvent(_ id: TaskID, kind: String, field: String, equals value: String) -> TaskEvent? {
-        events[id]?.last { $0.kind == kind && $0.payload?[field]?.stringValue == value }
+        if let loaded = events[id] {
+            return loaded.last { $0.kind == kind && $0.payload?[field]?.stringValue == value }
+        }
+        return scanLastEvent(id, kind: kind) { $0.payload?[field]?.stringValue == value }
     }
 
     /// The newest event of `kind`, searched over the whole log.
     func lastEvent(_ id: TaskID, kind: String) -> TaskEvent? {
-        events[id]?.last { $0.kind == kind }
+        if let loaded = events[id] {
+            return loaded.last { $0.kind == kind }
+        }
+        let found = scanLastEvent(id, kind: kind) { _ in true }
+        // A title found by scanning is kept on the record, so the next list
+        // reads no log for it.
+        if kind == "title", let text = found?.payload?["text"]?.stringValue,
+           var record = records[id], record.title != text
+        {
+            record.title = text
+            records[id] = record
+            persist(id)
+        }
+        return found
+    }
+
+    /// The newest event of `kind` in a finished task's log still on disk: read
+    /// back from the end of the file, decoding only a line that names the
+    /// kind, so a log is never parsed whole to find one title or approval.
+    /// The in-memory answer is the same — the lines past the last that read
+    /// are not in it either, and a closing `state` is written to the file.
+    private func scanLastEvent(
+        _ id: TaskID,
+        kind: String,
+        matching matches: (TaskEvent) -> Bool,
+    ) -> TaskEvent? {
+        guard unloaded.contains(id), let data = try? Data(contentsOf: eventsURL(id)) else { return nil }
+        let needle = Data("\"kind\":\"\(kind)\"".utf8)
+        let decoder = JSONCoding.decoder()
+        var end = data.endIndex
+        while end > data.startIndex {
+            var lineEnd = end
+            if data[data.index(before: lineEnd)] == 0x0A {
+                lineEnd = data.index(before: lineEnd)
+            }
+            guard lineEnd > data.startIndex else { break }
+            let lineStart: Data.Index
+            if let newline = data[data.startIndex ..< lineEnd].lastIndex(of: 0x0A) {
+                lineStart = data.index(after: newline)
+            } else {
+                lineStart = data.startIndex
+            }
+            let line = data[lineStart ..< lineEnd]
+            if line.range(of: needle) != nil,
+               let event = try? decoder.decode(TaskEvent.self, from: line),
+               event.kind == kind, matches(event)
+            {
+                return event
+            }
+            guard lineStart > data.startIndex else { break }
+            end = data.index(before: lineStart)
+        }
+        return nil
     }
 
     /// Every task of `kind`, finished or not, in no order.
@@ -465,6 +610,7 @@ actor TaskRegistry {
             for record in tasks where record.id != newest?.id && record.state.isTerminal {
                 records.removeValue(forKey: record.id)
                 events.removeValue(forKey: record.id)
+                unloaded.remove(record.id)
                 histories.removeValue(forKey: record.id)
                 budgets.removeValue(forKey: record.id)
                 trimWaits.removeValue(forKey: record.id)
@@ -476,6 +622,7 @@ actor TaskRegistry {
     }
 
     private func pending(_ id: TaskID, _ afterSeq: EventSeq) -> [TaskEvent] {
+        ensureLoaded(id)
         let all = events[id] ?? []
         let base = histories[id]?.base ?? 0
         // The events kept are numbered base+1 … base+count with no gaps, so

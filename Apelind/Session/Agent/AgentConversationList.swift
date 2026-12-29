@@ -123,7 +123,7 @@ enum AgentConversationList {
         var listed: [AgentSessionSummary] = []
         for (session, record) in recent where listed.count < maximumStoredSessions {
             guard let id = projectID(of: session, sessions: sessions), let project = projects[id] else { continue }
-            let title = await registry.lastEvent(record.id, kind: "title")?.payload?["text"]?.stringValue
+            let title = record.title ?? (await registry.lastEvent(record.id, kind: "title")?.payload?["text"]?.stringValue)
             listed.append(AgentSessionSummary(
                 sessionID: session,
                 task: TaskHandle(taskID: record.id, kind: record.kind),
