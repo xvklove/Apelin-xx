@@ -110,6 +110,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // comes with the scene. Opened on the next turn, once the root is on
         // screen to present from.
         DispatchQueue.main.async { [weak self] in self?.openURLs(connectionOptions.urlContexts, in: scene) }
+        DispatchQueue.main.async { [weak self] in
+            (self?.window?.rootViewController as? RootInterfaceController)?.checkShareInbox()
+        }
+    }
+
+    /// The app came forward: the share extension may have left files for it.
+    @objc dynamic func sceneDidBecomeActive(_: UIScene) {
+        (window?.rootViewController as? RootInterfaceController)?.checkShareInbox()
     }
 
     /// Open in Apelin, or an `apelin://` link, while the app runs.

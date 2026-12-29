@@ -1648,6 +1648,40 @@ extension ChatController: ComposerView.Delegate {
         }
     }
 
+    /// Attaches the files the share extension left in the App Group inbox,
+    /// copying each into the draft and then clearing it from the inbox.
+    func attachInbox(_ items: [ShareInbox.Item]) {
+        guard !items.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            for item in items {
+                guard let self else { return }
+                defer { ShareInbox.acknowledge(item) }
+                guard FileManager.default.fileExists(atPath: item.url.path) else { continue }
+                do {
+                    let data = try await Task.detached(priority: .userInitiated) {
+                        try Data(contentsOf: item.url)
+                    }.value
+                    guard data.count <= 32 * 1024 * 1024 else {
+                        self.presentNotice(title: "Unable to Import File", message: String(localized: "This file is too large to open here."))
+                        continue
+                    }
+                    var attachment = ComposerAttachment(name: item.url.lastPathComponent, data: data)
+                    attachment.isImage = UIImage(data: data) != nil
+                    guard let importer = self.importer() else {
+                        if let chat = self.chat, var draft = self.runtime.records[chat.id]?.draft {
+                            draft.attachments.append(attachment)
+                            self.runtime.saveDraft(draft, for: chat.id)
+                        }
+                        continue
+                    }
+                    importer.accept(attachment)
+                } catch {
+                    self.presentNotice(title: "Unable to Import File", message: error.readableMessage)
+                }
+            }
+        }
+    }
+
     private func importer() -> ComposerAttachmentImport? {
         guard let chat, presentedViewController == nil else { return nil }
         let draftID = composer.draft.id

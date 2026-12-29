@@ -18,6 +18,8 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     @objc dynamic private weak var presenter: UIViewController?
     private let receive: (ComposerAttachment) -> Void
 
+    func accept(_ item: ComposerAttachment) { receive(item) }
+
     init(presenter: UIViewController, receive: @escaping (ComposerAttachment) -> Void) {
         self.presenter = presenter
         self.receive = receive

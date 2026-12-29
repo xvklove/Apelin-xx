@@ -22,6 +22,33 @@ final class RootInterfaceController: UIViewController {
     private let sidebar = SidebarController()
     private let chatRuntime = ChatRuntime()
     @objc private dynamic var restoredChat = false
+    /// Files the share extension left for Apelin, waiting for a chat to show.
+    private var pendingInbox: [ShareInbox.Item] = []
+
+    /// Reads the share extension's inbox; called when the app comes forward.
+    func checkShareInbox() {
+        let items = ShareInbox.items()
+        guard !items.isEmpty else { return }
+        pendingInbox = items
+        if restoredChat, chatController.chat != nil {
+            deliverPendingInbox()
+        } else {
+            restoreChatIfReady()
+        }
+    }
+
+    /// Hands the inbox's files to the page, opening a chat when none is up.
+    private func deliverPendingInbox() {
+        guard restoredChat, !pendingInbox.isEmpty else { return }
+        let items = pendingInbox
+        pendingInbox.removeAll()
+        if chatController.chat == nil {
+            sidebar.startNewChat(picked: false)
+            DispatchQueue.main.async { [weak self] in self?.chatController.attachInbox(items) }
+            return
+        }
+        chatController.attachInbox(items)
+    }
     @objc private dynamic var opensChatAfterWelcome = false
     /// An `apelin://` link that came before the conversations were read,
     /// or an import that came during the welcome.
@@ -144,6 +171,7 @@ final class RootInterfaceController: UIViewController {
             guard sidebar.hasLoadedProjects else { return }
             restoredChat = true
             sidebar.startNewChat(picked: false)
+            deliverPendingInbox()
             return
         }
         if let saved = Self.savedChatID, let summary = chatRuntime.summary(saved) {
@@ -161,6 +189,7 @@ final class RootInterfaceController: UIViewController {
                 if isDrawer || traitCollection.userInterfaceIdiom == .phone || opensChatAfterWelcome {
                     sidebar.startNewChat(picked: false)
                 }
+                deliverPendingInbox()
             }
         }
     }
@@ -170,6 +199,7 @@ final class RootInterfaceController: UIViewController {
     private func restore(_ summary: ChatSummary) {
         restoredChat = true
         open(summary, picked: false)
+        deliverPendingInbox()
     }
 
     /// The conversation shown last, to show again at launch.
