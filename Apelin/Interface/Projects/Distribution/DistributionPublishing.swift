@@ -16,12 +16,14 @@ enum DistributionPublishing {
         /// The line a confirmation names it by.
         var title: String
         var packageID: String?
+        var version: String
         var bootstrap: BuildBootstrap?
 
         init(path: String?, digest: String, packageID: String, version: String, bootstrap: BuildBootstrap) {
             self.path = path
             self.digest = digest
             self.packageID = packageID
+            self.version = version
             self.bootstrap = bootstrap
             title = "\(packageID) \(version) (\(bootstrap.rawValue))"
         }
